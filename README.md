@@ -18,7 +18,7 @@ src/
   phase1.py    # Phase 1 — dataset exploration & preparation
 notebooks/
   project_colab.ipynb   # clones the repo and runs the phases on Colab
-Data/          # datasets (not in git — ~366 MB)
+data/          # datasets (not in git - ~366 MB)
 docs/          # assignment PDF and reports
 outputs/       # each phase's output (not in git): outputs/phase1 ...
 ```
@@ -27,9 +27,9 @@ outputs/       # each phase's output (not in git): outputs/phase1 ...
 
 Two independent datasets are used:
 
-* `Data/Public Figures` — **50** identities, layout `<person>/{train,test}/`
+* `data/Public Figures` - **50** identities, layout `<person>/{train,test}/`
   (350 train + 80 test images per person → 21,500 images).
-* `Data/Celebrity Faces` — **11** celebrities (different people from the 50 above),
+* `data/Celebrity Faces` - **11** celebrities (different people from the 50 above),
   layout `<celebrity>/` with **no predefined split**
   (10 classes × 100 + 1 class × 200 → 1,200 images).
 

@@ -10,7 +10,7 @@ idea as ``src/config.py`` in the CI_Clustering project).
 SEED = 429
 
 # ---- Paths ----------------------------------------------------------------
-DATA_DIR            = "Data"
+DATA_DIR            = "data"
 PUBLIC_FIGURES_DIR  = f"{DATA_DIR}/Public Figures"
 CELEBRITY_FACES_DIR = f"{DATA_DIR}/Celebrity Faces"
 OUTPUT_DIR          = "outputs/phase1"
