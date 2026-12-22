@@ -12,15 +12,17 @@ need frequent edits on Colab (the same pattern as the CI_Clustering project).
 
 ```
 src/
-  config.py    # seed, dataset paths, split ratios, image / loader settings
+  config.py    # seed, dataset paths, split ratios, loader settings, Phase 2 hyperparameters
   data.py      # dataset exploration, train/val/test splitting, DataLoader construction
-  viz.py       # plots: per-class sample grids, count charts, loaded-batch previews
+  model.py     # BaselineCNN (Phase 2) — from-scratch CNN, < 1M trainable parameters
+  viz.py       # plots: sample grids, count charts, training curves, confusion matrix, ROC, predictions
   phase1.py    # Phase 1 — dataset exploration & preparation
+  phase2.py    # Phase 2 — baseline CNN: training, test evaluation & analysis outputs
 notebooks/
   project_colab.ipynb   # clones the repo and runs the phases on Colab
 data/          # datasets (not in git - ~366 MB)
 docs/          # assignment PDF and reports
-outputs/       # each phase's output (not in git): outputs/phase1 ...
+outputs/       # each phase's output (not in git): outputs/phase1, outputs/phase2
 ```
 
 ## Datasets
@@ -46,13 +48,30 @@ so every result is reproducible.
 ```bash
 pip install -r requirements.txt
 python -m src.phase1
+python -m src.phase2          # requires PyTorch; trains the baseline CNN
 ```
 
-Outputs (tables as `.csv`, figures as `.png`, split indices as `.csv`) are written to
+Phase 1 outputs (tables as `.csv`, figures as `.png`, split indices as `.csv`) are written to
 `outputs/phase1/`.
+
+Phase 2 outputs (training history & curves, best model checkpoint, test metrics, confusion
+matrix, ROC curves, sample predictions) are written to `outputs/phase2/`. The default run is
+15 epochs on Public Figures with Adam (`lr = 1e-3`, `batch_size = 32`); use a GPU runtime on
+Colab (CPU training is much slower). Re-running `python -m src.phase2` resumes from
+`outputs/phase2/last_checkpoint.pt` when the hyperparameters match; pass `--no-resume` to
+train from scratch.
 
 Or on Colab: open `notebooks/project_colab.ipynb`, which clones the repo, installs the
 requirements, prepares the data and runs the phases.
+
+## Phase 2 baseline at a glance
+
+* `BaselineCNN`: 7 convolution layers (3×3, ReLU) in 4 blocks with 2×2 max-pooling, global
+  average pooling and a linear classifier (50 classes) — **595,026 trainable parameters**
+  (< 1,000,000 limit), trained from scratch (no pretrained weights).
+* Deliberately **no** data augmentation, dropout, weight decay or BatchNorm, so later phases
+  have a clean baseline to improve against.
+* Best checkpoint = highest validation accuracy (ties broken by lower validation loss).
 
 ## Phases
 
