@@ -68,7 +68,9 @@ requirements, prepares the data and runs the phases.
 
 * `BaselineCNN`: 7 convolution layers (3×3, ReLU) in 4 blocks with 2×2 max-pooling, global
   average pooling and a linear classifier (50 classes) — **595,026 trainable parameters**
-  (< 1,000,000 limit), trained from scratch (no pretrained weights).
+  (< 1,000,000 limit), trained from scratch (no pretrained weights):
+  7 conv layers = **582,176** (581,472 weights + 704 biases) + Linear 256→50 = **12,850**
+  (12,800 weights + 50 biases). Per-layer table is saved to `outputs/phase2/architecture.txt`.
 * Deliberately **no** data augmentation, dropout, weight decay or BatchNorm, so later phases
   have a clean baseline to improve against.
 * Best checkpoint = highest validation accuracy (ties broken by lower validation loss).

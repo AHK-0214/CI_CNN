@@ -89,14 +89,102 @@ def count_parameters(model: nn.Module, trainable_only: bool = True) -> int:
     return sum(p.numel() for p in model.parameters())
 
 
-def model_summary_text(model: nn.Module) -> str:
-    """Human-readable architecture + parameter-count summary (for reports)."""
+def model_summary_text(model: nn.Module,
+                       input_size: tuple = (1, 3, 224, 224)) -> str:
+    """
+    Human-readable architecture table + parameter-count breakdown (for reports).
+
+    Runs one dummy forward pass to record each leaf layer's output shape, and
+    reports every layer's parameter count plus totals split into convolution /
+    classifier weights and biases.
+    """
     trainable = count_parameters(model, trainable_only=True)
     total = count_parameters(model, trainable_only=False)
+
+    # ---- per-layer table (in execution order) ---------------------------
+    rows: list[tuple[str, str, str, int]] = []
+    handles = []
+
+    def _make_hook(layer_name):
+        def _hook(module, inputs, output):
+            if isinstance(output, (tuple, list)):
+                output = output[0]
+            shape = "x".join(str(d) for d in output.shape[1:])
+            params = sum(p.numel() for p in module.parameters(recurse=False))
+            rows.append((layer_name, type(module).__name__, shape, params))
+        return _hook
+
+    for name, module in model.named_modules():
+        if name and not any(True for _ in module.children()):
+            handles.append(module.register_forward_hook(_make_hook(name)))
+
+    was_training = model.training
+    model.eval()
+    try:
+        device = next(model.parameters()).device
+        with torch.no_grad():
+            model(torch.zeros(input_size, device=device))
+    finally:
+        for h in handles:
+            h.remove()
+        model.train(was_training)
+
+    # ---- parameter breakdown: weights vs biases, conv vs classifier -----
+    buckets = {
+        "Convolution layers (Conv2d)": {"count": 0, "weights": 0, "biases": 0},
+        "Classifier (Linear)": {"count": 0, "weights": 0, "biases": 0},
+    }
+    for module in model.modules():
+        if isinstance(module, nn.Conv2d):
+            key = "Convolution layers (Conv2d)"
+        elif isinstance(module, nn.Linear):
+            key = "Classifier (Linear)"
+        else:
+            continue
+        bucket = buckets[key]
+        bucket["count"] += 1
+        if module.weight is not None:
+            bucket["weights"] += module.weight.numel()
+        if module.bias is not None:
+            bucket["biases"] += module.bias.numel()
+
+    name_w = max([10] + [len(r[0]) for r in rows])
+    type_w = max([4] + [len(r[1]) for r in rows])
+    shape_w = max([12] + [len(r[2]) for r in rows])
+    param_w = max([10] + [len(f"{r[3]:,}") for r in rows])
+    line_w = name_w + 1 + type_w + 1 + shape_w + 1 + param_w
+
     lines = [
-        str(model),
-        "",
-        f"Trainable parameters : {trainable:,}",
-        f"Total parameters     : {total:,}",
+        f"{'Layer':<{name_w}} {'Type':<{type_w}} {'Output shape':>{shape_w}} {'Params':>{param_w}}",
+        "-" * line_w,
+        f"{'input':<{name_w}} {'-':<{type_w}} {'x'.join(str(d) for d in input_size[1:]):>{shape_w}} {0:>{param_w},}",
     ]
+    for layer_name, type_name, shape, params in rows:
+        lines.append(
+            f"{layer_name:<{name_w}} {type_name:<{type_w}} {shape:>{shape_w}} {params:>{param_w},}"
+        )
+    lines.append("-" * line_w)
+
+    # ---- summary ---------------------------------------------------------
+    total_w = total_b = 0
+    bd_w = 29 + 1 + 6 + 1 + 10 + 1 + 8 + 1 + 10
+    lines.append("")
+    lines.append("Parameter breakdown")
+    lines.append("-" * bd_w)
+    lines.append(f"{'Component':<29} {'Layers':>6} {'Weights':>10} {'Biases':>8} {'Total':>10}")
+    lines.append("-" * bd_w)
+    for key, bucket in buckets.items():
+        total_w += bucket["weights"]
+        total_b += bucket["biases"]
+        lines.append(
+            f"{key:<29} {bucket['count']:>6} {bucket['weights']:>10,} "
+            f"{bucket['biases']:>8,} {bucket['weights'] + bucket['biases']:>10,}"
+        )
+    lines.append("-" * bd_w)
+    lines.append(
+        f"{'All layers':<29} {'':>6} {total_w:>10,} {total_b:>8,} {total_w + total_b:>10,}"
+    )
+    lines.append("")
+    lines.append(f"Trainable parameters : {trainable:,}")
+    lines.append(f"Total parameters     : {total:,}")
     return "\n".join(lines)
