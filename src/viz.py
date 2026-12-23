@@ -136,6 +136,54 @@ def plot_training_curves(history, title="Baseline CNN - training curves"):
     return fig
 
 
+def plot_experiments_summary(summary,
+                             title="Phase 3 - hyperparameter tuning (best validation accuracy)"):
+    """
+    Horizontal bar chart of best validation accuracy (%) per experiment.
+
+    ``summary`` is the experiments-summary DataFrame with columns
+    ``name``, ``best_val_acc`` and (optionally) ``best_val_loss``.  The best
+    experiment (highest validation accuracy, ties broken by lower validation
+    loss) is highlighted in green.
+    """
+    df = summary.reset_index(drop=True)
+    if len(df) == 0:
+        fig, ax = plt.subplots(figsize=(6, 2))
+        ax.axis("off")
+        ax.set_title(title or "No experiments")
+        return fig
+
+    acc = df["best_val_acc"].to_numpy(dtype=float) * 100.0
+    if "best_val_loss" in df.columns:
+        best_i = int(np.lexsort((df["best_val_loss"].to_numpy(dtype=float),
+                                 -df["best_val_acc"].to_numpy(dtype=float)))[0])
+    else:
+        best_i = int(np.argmax(acc))
+
+    names = df["name"].astype(str).tolist()
+    y = np.arange(len(df))
+    colors = ["#2da44e" if i == best_i else "#4c78a8" for i in range(len(df))]
+
+    fig, ax = plt.subplots(figsize=(9.5, max(3.0, 0.55 * len(df) + 1.8)))
+    bars = ax.barh(y, acc, color=colors, height=0.6)
+    ax.set_yticks(y)
+    ax.set_yticklabels(names, fontsize=9)
+    ax.invert_yaxis()
+    ax.set_xlabel("Best validation accuracy (%)")
+    ax.set_title(title, fontsize=12)
+    ax.grid(axis="x", alpha=0.3)
+    xmax = max(1.0, float(acc.max())) * 1.18
+    ax.set_xlim(0, xmax)
+    for bar, val in zip(bars, acc):
+        ax.text(bar.get_width() + xmax * 0.01, bar.get_y() + bar.get_height() / 2,
+                f"{val:.2f}%", va="center", fontsize=8.5)
+    # reserve room for long experiment names on the left and the title on top
+    max_len = max(len(n) for n in names)
+    left = min(0.45, max(0.24, 0.011 * max_len + 0.08))
+    fig.subplots_adjust(left=left, right=0.97, top=0.88, bottom=0.16)
+    return fig
+
+
 def plot_confusion_matrix(cm, class_names, title="Confusion matrix",
                           normalize=True, figsize=None):
     """

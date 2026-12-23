@@ -223,21 +223,39 @@ class ImageListDataset:
         return image, int(self.labels[idx])
 
 
-def get_transforms(img_size=None):
-    """Return ``(train_tf, eval_tf)``. Identical for now — augmentation comes in Phase 3."""
+def get_transforms(img_size=None, augment=False):
+    """
+    Return ``(train_tf, eval_tf)``.
+
+    With ``augment=False`` (Phase 1/2 baseline) the train and eval transforms are
+    identical: resize to ``img_size``, ToTensor, normalise to ``[-1, 1]``.
+    With ``augment=True`` (Phase 3) the training transform adds mild,
+    face-preserving augmentation (horizontal flip, small rotation, colour
+    jitter); validation/test always use the plain eval transform.
+    """
     from torchvision import transforms
     img_size = config.IMG_SIZE if img_size is None else img_size
     norm = transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5])
-    tf = transforms.Compose([transforms.Resize((img_size, img_size)),
-                             transforms.ToTensor(), norm])
-    return tf, tf
+    eval_tf = transforms.Compose([transforms.Resize((img_size, img_size)),
+                                  transforms.ToTensor(), norm])
+    if not augment:
+        return eval_tf, eval_tf
+    train_tf = transforms.Compose([
+        transforms.Resize((img_size, img_size)),
+        transforms.RandomHorizontalFlip(p=0.5),
+        transforms.RandomRotation(degrees=8),
+        transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2),
+        transforms.ToTensor(),
+        norm,
+    ])
+    return train_tf, eval_tf
 
 
 def build_loaders(split: dict, transform_train=None, transform_eval=None,
-                  batch_size=None, num_workers=None):
+                  batch_size=None, num_workers=None, augment=False):
     """Build ``(train_loader, val_loader, test_loader)`` for one split dict."""
     from torch.utils.data import DataLoader
-    train_tf, eval_tf = get_transforms()
+    train_tf, eval_tf = get_transforms(augment=augment)
     transform_train = transform_train or train_tf
     transform_eval  = transform_eval  or eval_tf
     batch_size  = config.BATCH_SIZE  if batch_size  is None else batch_size

@@ -11,6 +11,11 @@ Phase 2 uses a small from-scratch **baseline CNN**:
   the baseline that Phase 3 will try to improve.
 
 Trainable parameter count: 595,026  (assignment limit: < 1,000,000).
+
+Phase 3 adds ``ImprovedCNN``: the exact same 7-convolution backbone, but with
+BatchNorm2d after every convolution and configurable Dropout (Dropout2d after
+each block + Dropout before the linear classifier).  Trainable parameter count
+with BatchNorm: 596,434 (dropout has no parameters).
 """
 from __future__ import annotations
 
@@ -20,17 +25,64 @@ import torch.nn as nn
 from . import config
 
 
+# (in_channels, out_channels, stride_of_first_conv, two_convs_in_block)
+_BLOCK_SPEC = (
+    (3, 32, 2, True),     # 224x224 -> 112x112x32 -> 56x56x32
+    (32, 64, 1, True),    # 56x56x32 -> 28x28x64
+    (64, 128, 1, True),   # 28x28x64 -> 14x14x128
+    (128, 256, 1, False),  # 14x14x128 -> 7x7x256 (single conv to stay < 1M params)
+)
+
+
+def _conv_norm_relu(in_channels: int, out_channels: int, stride: int = 1,
+                    use_bn: bool = False) -> list:
+    """A 3x3 convolution (padding 1) + optional BatchNorm + ReLU."""
+    layers = [nn.Conv2d(in_channels, out_channels, kernel_size=3,
+                        stride=stride, padding=1)]
+    if use_bn:
+        layers.append(nn.BatchNorm2d(out_channels))
+    layers.append(nn.ReLU(inplace=True))
+    return layers
+
+
 def _conv_relu(in_channels: int, out_channels: int, stride: int = 1) -> list:
-    """A 3x3 convolution (padding 1) followed by ReLU."""
-    return [
-        nn.Conv2d(in_channels, out_channels, kernel_size=3, stride=stride, padding=1),
-        nn.ReLU(inplace=True),
-    ]
+    """A 3x3 convolution (padding 1) followed by ReLU (kept for backward compatibility)."""
+    return _conv_norm_relu(in_channels, out_channels, stride=stride, use_bn=False)
+
+
+def _build_feature_layers(use_bn: bool = False, dropout: float = 0.0) -> list:
+    """
+    Build the shared 4-block convolutional backbone.
+
+    ``use_bn=False, dropout=0`` gives the Phase 2 baseline exactly;
+    ``use_bn=True, dropout>0`` gives the Phase 3 improved backbone.
+    """
+    layers: list = []
+    for in_ch, out_ch, stride, two_convs in _BLOCK_SPEC:
+        layers += _conv_norm_relu(in_ch, out_ch, stride=stride, use_bn=use_bn)
+        if two_convs:
+            layers += _conv_norm_relu(out_ch, out_ch, stride=1, use_bn=use_bn)
+        layers.append(nn.MaxPool2d(kernel_size=2, stride=2))
+        if dropout > 0.0:
+            layers.append(nn.Dropout2d(p=float(dropout)))
+    return layers
+
+
+def _init_weights(module):
+    """Kaiming init for conv weights, small normal init for the linear head."""
+    if isinstance(module, nn.Conv2d):
+        nn.init.kaiming_normal_(module.weight, mode="fan_out", nonlinearity="relu")
+        if module.bias is not None:
+            nn.init.zeros_(module.bias)
+    elif isinstance(module, nn.Linear):
+        nn.init.normal_(module.weight, mean=0.0, std=0.01)
+        if module.bias is not None:
+            nn.init.zeros_(module.bias)
 
 
 class BaselineCNN(nn.Module):
     """
-    From-scratch CNN baseline for Public Figures classification.
+    From-scratch CNN baseline for Public Figures classification (Phase 2).
 
     Input : 3 x 224 x 224 (normalised with mean = std = 0.5)
     Output: logits for ``num_classes`` identities
@@ -42,44 +94,63 @@ class BaselineCNN(nn.Module):
             num_classes = config.PHASE2_NUM_CLASSES
         self.num_classes = int(num_classes)
 
-        self.features = nn.Sequential(
-            # Block 1: 224x224x3 -> 112x112x32 (stride-2 conv) -> 56x56x32 (pool)
-            *_conv_relu(3, 32, stride=2),
-            *_conv_relu(32, 32),
-            nn.MaxPool2d(kernel_size=2, stride=2),
-            # Block 2: 56x56x32 -> 28x28x64
-            *_conv_relu(32, 64),
-            *_conv_relu(64, 64),
-            nn.MaxPool2d(kernel_size=2, stride=2),
-            # Block 3: 28x28x64 -> 14x14x128
-            *_conv_relu(64, 128),
-            *_conv_relu(128, 128),
-            nn.MaxPool2d(kernel_size=2, stride=2),
-            # Block 4: 14x14x128 -> 7x7x256
-            *_conv_relu(128, 256),
-            nn.MaxPool2d(kernel_size=2, stride=2),
-        )
+        self.features = nn.Sequential(*_build_feature_layers(use_bn=False, dropout=0.0))
         self.gap = nn.AdaptiveAvgPool2d((1, 1))
         self.classifier = nn.Linear(256, self.num_classes)
 
-        self.apply(self._init_weights)
-
-    @staticmethod
-    def _init_weights(module):
-        if isinstance(module, nn.Conv2d):
-            nn.init.kaiming_normal_(module.weight, mode="fan_out", nonlinearity="relu")
-            if module.bias is not None:
-                nn.init.zeros_(module.bias)
-        elif isinstance(module, nn.Linear):
-            nn.init.normal_(module.weight, mean=0.0, std=0.01)
-            if module.bias is not None:
-                nn.init.zeros_(module.bias)
+        self.apply(_init_weights)
 
     def forward(self, x):
         x = self.features(x)
         x = self.gap(x)
         x = torch.flatten(x, start_dim=1)
         return self.classifier(x)
+
+
+class ImprovedCNN(nn.Module):
+    """
+    Phase 3 improved CNN: same backbone as ``BaselineCNN`` with BatchNorm after
+    every convolution and (optional) Dropout for regularisation.
+
+    ``dropout`` is applied as ``Dropout2d(p)`` after each max-pool block and as
+    ``Dropout(p)`` before the final linear classifier; ``dropout=0`` disables
+    both (BatchNorm is always present in this model).
+    """
+
+    def __init__(self, num_classes: int | None = None, dropout: float = 0.3):
+        super().__init__()
+        if num_classes is None:
+            num_classes = config.PHASE2_NUM_CLASSES
+        self.num_classes = int(num_classes)
+        self.dropout = float(dropout)
+
+        self.features = nn.Sequential(
+            *_build_feature_layers(use_bn=True, dropout=self.dropout))
+        self.gap = nn.AdaptiveAvgPool2d((1, 1))
+        head: list = []
+        if self.dropout > 0.0:
+            head.append(nn.Dropout(p=self.dropout))
+        head.append(nn.Linear(256, self.num_classes))
+        self.classifier = nn.Sequential(*head)
+
+        self.apply(_init_weights)
+
+    def forward(self, x):
+        x = self.features(x)
+        x = self.gap(x)
+        x = torch.flatten(x, start_dim=1)
+        return self.classifier(x)
+
+
+def build_model(name: str = "baseline", num_classes: int | None = None,
+                dropout: float = 0.0) -> nn.Module:
+    """Factory used by Phase 3 experiments: ``'baseline'`` or ``'improved'``."""
+    key = str(name).strip().lower()
+    if key == "baseline":
+        return BaselineCNN(num_classes=num_classes)
+    if key == "improved":
+        return ImprovedCNN(num_classes=num_classes, dropout=dropout)
+    raise ValueError(f"Unknown model name {name!r} (supported: 'baseline', 'improved')")
 
 
 def count_parameters(model: nn.Module, trainable_only: bool = True) -> int:
@@ -132,14 +203,17 @@ def model_summary_text(model: nn.Module,
     # ---- parameter breakdown: weights vs biases, conv vs classifier -----
     buckets = {
         "Convolution layers (Conv2d)": {"count": 0, "weights": 0, "biases": 0},
+        "BatchNorm layers (BatchNorm2d)": {"count": 0, "weights": 0, "biases": 0},
         "Classifier (Linear)": {"count": 0, "weights": 0, "biases": 0},
     }
+    module_kind = {
+        nn.Conv2d: "Convolution layers (Conv2d)",
+        nn.BatchNorm2d: "BatchNorm layers (BatchNorm2d)",
+        nn.Linear: "Classifier (Linear)",
+    }
     for module in model.modules():
-        if isinstance(module, nn.Conv2d):
-            key = "Convolution layers (Conv2d)"
-        elif isinstance(module, nn.Linear):
-            key = "Classifier (Linear)"
-        else:
+        key = module_kind.get(type(module))
+        if key is None:
             continue
         bucket = buckets[key]
         bucket["count"] += 1
@@ -167,22 +241,24 @@ def model_summary_text(model: nn.Module,
 
     # ---- summary ---------------------------------------------------------
     total_w = total_b = 0
-    bd_w = 29 + 1 + 6 + 1 + 10 + 1 + 8 + 1 + 10
+    bd_w = 32 + 1 + 6 + 1 + 10 + 1 + 8 + 1 + 10
     lines.append("")
     lines.append("Parameter breakdown")
     lines.append("-" * bd_w)
-    lines.append(f"{'Component':<29} {'Layers':>6} {'Weights':>10} {'Biases':>8} {'Total':>10}")
+    lines.append(f"{'Component':<32} {'Layers':>6} {'Weights':>10} {'Biases':>8} {'Total':>10}")
     lines.append("-" * bd_w)
     for key, bucket in buckets.items():
+        if bucket["count"] == 0:
+            continue
         total_w += bucket["weights"]
         total_b += bucket["biases"]
         lines.append(
-            f"{key:<29} {bucket['count']:>6} {bucket['weights']:>10,} "
+            f"{key:<32} {bucket['count']:>6} {bucket['weights']:>10,} "
             f"{bucket['biases']:>8,} {bucket['weights'] + bucket['biases']:>10,}"
         )
     lines.append("-" * bd_w)
     lines.append(
-        f"{'All layers':<29} {'':>6} {total_w:>10,} {total_b:>8,} {total_w + total_b:>10,}"
+        f"{'All layers':<32} {'':>6} {total_w:>10,} {total_b:>8,} {total_w + total_b:>10,}"
     )
     lines.append("")
     lines.append(f"Trainable parameters : {trainable:,}")

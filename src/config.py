@@ -36,3 +36,41 @@ PHASE2_OPTIMIZER    = "adam"       # "adam" or "sgd" (with momentum 0.9)
 PHASE2_LR           = 1e-3
 PHASE2_WEIGHT_DECAY = 0.0          # no regularisation in the Phase 2 baseline
 PHASE2_DEVICE       = "auto"       # "auto" -> CUDA when available, otherwise CPU
+
+# ---- Phase 3: improved CNN + hyperparameter tuning ------------------------
+PHASE3_OUTPUT_DIR   = "outputs/phase3"
+PHASE3_MAX_PARAMS   = 1_000_000    # keep the improved model under the same limit
+PHASE3_EPOCHS       = 15           # per experiment (same budget as the Phase 2 baseline)
+PHASE3_SGD_MOMENTUM = 0.9
+PHASE3_DEVICE       = "auto"
+
+# Hyperparameter-tuning grid.  E1 is the reference improved configuration
+# (BatchNorm + Dropout 0.3 + augmentation + weight decay 1e-4, Adam 1e-3,
+# batch 32); E2-E6 vary one factor at a time around E1:
+#   E2: no dropout (ablation of dropout)
+#   E3: lower learning rate (3e-4)
+#   E4: SGD with momentum instead of Adam
+#   E5: larger batch size (64)
+#   E6: no data augmentation (ablation of augmentation)
+# Every experiment is selected by its best validation accuracy (ties broken by
+# lower validation loss).  The same model class (ImprovedCNN) is used in all.
+PHASE3_EXPERIMENTS = [
+    {"name": "E1_bn_drop0.3_aug_adam_1e-3", "model": "improved",
+     "optimizer": "adam", "lr": 1e-3, "batch_size": 32,
+     "weight_decay": 1e-4, "dropout": 0.3, "augment": True},
+    {"name": "E2_no_dropout", "model": "improved",
+     "optimizer": "adam", "lr": 1e-3, "batch_size": 32,
+     "weight_decay": 1e-4, "dropout": 0.0, "augment": True},
+    {"name": "E3_adam_lr3e-4", "model": "improved",
+     "optimizer": "adam", "lr": 3e-4, "batch_size": 32,
+     "weight_decay": 1e-4, "dropout": 0.3, "augment": True},
+    {"name": "E4_sgd_lr1e-2", "model": "improved",
+     "optimizer": "sgd", "lr": 1e-2, "batch_size": 32,
+     "weight_decay": 1e-4, "dropout": 0.3, "augment": True},
+    {"name": "E5_batch64", "model": "improved",
+     "optimizer": "adam", "lr": 1e-3, "batch_size": 64,
+     "weight_decay": 1e-4, "dropout": 0.3, "augment": True},
+    {"name": "E6_no_augmentation", "model": "improved",
+     "optimizer": "adam", "lr": 1e-3, "batch_size": 32,
+     "weight_decay": 1e-4, "dropout": 0.3, "augment": False},
+]

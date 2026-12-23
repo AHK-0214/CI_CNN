@@ -12,17 +12,19 @@ need frequent edits on Colab (the same pattern as the CI_Clustering project).
 
 ```
 src/
-  config.py    # seed, dataset paths, split ratios, loader settings, Phase 2 hyperparameters
-  data.py      # dataset exploration, train/val/test splitting, DataLoader construction
-  model.py     # BaselineCNN (Phase 2) — from-scratch CNN, < 1M trainable parameters
-  viz.py       # plots: sample grids, count charts, training curves, confusion matrix, ROC, predictions
+  config.py    # seed, paths, split ratios, loader settings, Phase 2 & 3 settings + tuning grid
+  data.py      # dataset exploration, train/val/test splitting, DataLoader + augmentation transforms
+  model.py     # BaselineCNN (Phase 2) + ImprovedCNN (Phase 3) — from-scratch CNNs, < 1M params
+  engine.py    # shared training loop, resume/checkpoint logic, metrics, test evaluation & artifacts
+  viz.py       # plots: sample grids, count charts, training curves, tuning chart, CM, ROC, predictions
   phase1.py    # Phase 1 — dataset exploration & preparation
   phase2.py    # Phase 2 — baseline CNN: training, test evaluation & analysis outputs
+  phase3.py    # Phase 3 — improved CNN, hyperparameter tuning grid, comparison with Phase 2
 notebooks/
   project_colab.ipynb   # clones the repo and runs the phases on Colab
 data/          # datasets (not in git - ~366 MB)
 docs/          # assignment PDF and reports
-outputs/       # each phase's output (not in git): outputs/phase1, outputs/phase2
+outputs/       # each phase's output (not in git): outputs/phase1, outputs/phase2, outputs/phase3
 ```
 
 ## Datasets
@@ -49,6 +51,7 @@ so every result is reproducible.
 pip install -r requirements.txt
 python -m src.phase1
 python -m src.phase2          # requires PyTorch; trains the baseline CNN
+python -m src.phase3          # runs the Phase 3 tuning grid and evaluates the best model
 ```
 
 Phase 1 outputs (tables as `.csv`, figures as `.png`, split indices as `.csv`) are written to
@@ -60,6 +63,14 @@ matrix, ROC curves, sample predictions) are written to `outputs/phase2/`. The de
 Colab (CPU training is much slower). Re-running `python -m src.phase2` resumes from
 `outputs/phase2/last_checkpoint.pt` when the hyperparameters match; pass `--no-resume` to
 train from scratch.
+
+Phase 3 outputs are written to `outputs/phase3/`: per-experiment checkpoints/histories/curves
+under `experiments/<name>/`, the tuning summary (`experiments_summary.csv` + `.png`), the best
+model (`best_model.pt`, `best_experiment.json`, `architecture.txt`, `training_history.csv`,
+`training_curves.png`), the full test evaluation set (metrics, per-class metrics, confusions,
+confusion matrix, ROC, sample predictions, misclassified), and `comparison_with_phase2.csv`.
+Each experiment is resumed from its own checkpoint when the configuration matches; pass
+`--no-resume` to retrain all experiments from scratch.
 
 Or on Colab: open `notebooks/project_colab.ipynb`, which clones the repo, installs the
 requirements, prepares the data and runs the phases.
@@ -74,6 +85,18 @@ requirements, prepares the data and runs the phases.
 * Deliberately **no** data augmentation, dropout, weight decay or BatchNorm, so later phases
   have a clean baseline to improve against.
 * Best checkpoint = highest validation accuracy (ties broken by lower validation loss).
+
+## Phase 3 at a glance
+
+* `ImprovedCNN`: same 7-convolution backbone + **BatchNorm2d** after every convolution +
+  **Dropout** (Dropout2d after each block, Dropout before the classifier); **596,434 trainable
+  parameters** (< 1,000,000).
+* Training-only **data augmentation** (horizontal flip, ±8° rotation, colour jitter),
+  **weight decay**, and a **hyperparameter-tuning grid** in `config.PHASE3_EXPERIMENTS`
+  (6 experiments × 15 epochs): reference improved config plus one-factor variations of dropout,
+  learning rate, optimizer (Adam / SGD), batch size, and augmentation. Best validation accuracy
+  wins; its best checkpoint is evaluated on the test set and compared with Phase 2.
+* Shared training/evaluation logic lives in `src/engine.py` (used by both Phase 2 and Phase 3).
 
 ## Phases
 
