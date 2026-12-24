@@ -52,19 +52,30 @@ Extended run (``python -m src.phase3 --extended`` or
 ``notebooks/phase3_extended.ipynb``): in the 15-epoch grid, ``E2_no_dropout``
 converged at epoch 13 (best val acc 96.11%, then declined), while the other
 five experiments were still improving at epoch 15 (their best epoch was 15).
-The extended run trains only those five (``config.PHASE3_EXTENDED_EXPERIMENTS``)
-for :data:`config.PHASE3_EXTENDED_EPOCHS` epochs, writes to
-``outputs/phase3_extended/`` and -- when the 15-epoch checkpoints from
-``outputs/phase3/`` are present -- resumes each experiment from epoch 15
-instead of restarting.  All the pipeline/code is shared with the main run;
-only the experiment list, epoch budget, output directory and comparison label
-change.
+A 40-epoch attempt then showed all five were still improving at 40 epochs as
+well, so each experiment gets its own epoch budget in
+``config.PHASE3_EXTENDED_EPOCHS`` (E1 60, E3 80, E4 90, E5 65, E6 55).  The
+extended run trains only those five (``config.PHASE3_EXTENDED_EXPERIMENTS``),
+writes to ``outputs/phase3_extended/`` and -- when previous checkpoints from
+``outputs/phase3/`` are present -- resumes each experiment instead of
+restarting.
+
+Results are also written incrementally: after every epoch the checkpoint is
+saved, and after every finished experiment its best checkpoint is evaluated on
+the test set (artifacts inside ``experiments/<name>/``) and the shared
+``experiments_summary.csv`` / ``experiments_summary.png`` / ``progress.md``
+are updated, so an interrupted run (e.g. Colab GPU limit) keeps all completed
+experiments.
+
+All code is shared with the main run; only the experiment list, epoch budgets,
+output directory and comparison label change.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -335,8 +346,12 @@ def build_comparison(phase2_ref, phase3_row: dict, phase3_metrics: dict,
         ref_epochs = ref_info.get("epochs_requested")
         ref_best = ref_info.get("best_experiment", "?")
         ref_prefix = "Phase 3" if run_label == "Phase 3" else "Phase 3 original run"
+        if isinstance(ref_epochs, dict):
+            ref_epochs_txt = "per-experiment epochs"
+        else:
+            ref_epochs_txt = f"{ref_epochs or 15} epochs"
         rows.append(_reference_row(
-            f"ImprovedCNN ({ref_prefix}, {ref_epochs or 15} epochs, best: {ref_best})",
+            f"ImprovedCNN ({ref_prefix}, {ref_epochs_txt}, best: {ref_best})",
             phase3_ref))
     rows.append(_comparison_row(
         f"ImprovedCNN ({run_label}, best: {best_name})",
@@ -350,6 +365,71 @@ def build_comparison(phase2_ref, phase3_row: dict, phase3_metrics: dict,
         training_time=phase3_row.get("total_time_sec"),
     ))
     return pd.DataFrame(rows, columns=_COMPARISON_COLS)
+
+
+def _best_row_index(df: pd.DataFrame) -> int:
+    """Index of the best experiment: highest val acc, ties broken by lower val loss."""
+    return int(np.lexsort((
+        df["best_val_loss"].to_numpy(dtype=float),
+        -df["best_val_acc"].to_numpy(dtype=float)))[0])
+
+
+def _write_progress(out_dir, rows, run_label: str, total: int, finished: bool = False):
+    """
+    Write the results of the experiments completed *so far*.  Called after every
+    experiment (and at the end) so that a run that stops early (e.g. Colab GPU
+    limit or disconnect) still leaves behind the summary table, chart and a
+    readable markdown table of all completed experiments.
+    """
+    out_dir = Path(out_dir)
+    df = pd.DataFrame(rows)
+    completed = len(rows)
+    status = "complete" if finished else f"partial - {completed}/{total} experiments done"
+
+    df.to_csv(out_dir / "experiments_summary.csv", index=False)
+    fig = viz.plot_experiments_summary(
+        df,
+        title=f"{run_label} - hyperparameter tuning (best validation accuracy) [{status}]")
+    fig.savefig(out_dir / "experiments_summary.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    lines = [
+        f"# {run_label} - progress",
+        "",
+        f"Last updated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        f"Status: **{completed}/{total}** experiments completed"
+        + ("" if finished else
+           " - run interrupted or still in progress; re-run the notebook to resume"),
+        "",
+    ]
+    if len(df):
+        best = df.iloc[_best_row_index(df)]
+        best_test = best.get("test_acc", float("nan"))
+        lines += [
+            f"Best so far (validation accuracy, ties = lower val loss): **{best['name']}** - "
+            f"val acc {best['best_val_acc'] * 100:.2f}%, val loss {best['best_val_loss']:.4f}, "
+            f"test acc {best_test * 100:.2f}%",
+            "",
+            "| Experiment | Optimizer | LR | Batch | Dropout | Augment | Weight decay | Target epochs | Done | Best epoch | Best val acc | Best val loss | Test acc | Test loss |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        ]
+        for r in rows:
+            lines.append(
+                f"| {r['name']} | {r['optimizer']} | {r['lr']:g} | {r['batch_size']} | "
+                f"{r['dropout']:g} | {r['augment']} | {r['weight_decay']:g} | "
+                f"{r.get('epochs_target', '')} | {r['epochs_completed']} | {r['best_epoch']} | "
+                f"{r['best_val_acc'] * 100:.2f}% | {r['best_val_loss']:.4f} | "
+                f"{r.get('test_acc', float('nan')) * 100:.2f}% | "
+                f"{r.get('test_loss', float('nan')):.4f} |")
+        lines += [
+            "",
+            "Per-experiment outputs live in `experiments/<name>/`: `best_model.pt`, "
+            "`last_checkpoint.pt`, `training_history.csv`, `training_curves.png`, "
+            "`architecture.txt`, `metrics.csv`, `per_class_metrics.csv`, `confusion_matrix.png`, "
+            "`roc_curves.png`, `sample_predictions.png`, `experiment_info.json`.",
+            "",
+        ]
+    (out_dir / "progress.md").write_text("\n".join(lines), encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -368,6 +448,16 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     ``resume=True`` and the configuration matches; pass ``resume=False`` to
     retrain every experiment from scratch.
 
+    An experiment dict may carry its own ``"epochs"`` key (used by the extended
+    experiment list to give each experiment its own budget); otherwise
+    ``epochs`` (default ``config.PHASE3_EPOCHS``) is used.  Passing ``epochs``
+    explicitly overrides the per-experiment budgets.
+
+    After **every** experiment the best checkpoint is evaluated on the test set
+    and written to that experiment's folder, plus the shared
+    ``experiments_summary.csv`` / ``experiments_summary.png`` / ``progress.md``
+    are updated, so results of completed experiments survive an interrupted run.
+
     Extra keyword arguments (used by the extended run):
 
     * ``output_dir`` -- where to write outputs (default ``config.PHASE3_OUTPUT_DIR``).
@@ -384,7 +474,8 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     ``comparison`` (vs Phase 2 when available), ``run_info`` and
     ``summary_text``.
     """
-    epochs = config.PHASE3_EPOCHS if epochs is None else int(epochs)
+    explicit_epochs = epochs is not None
+    default_epochs = config.PHASE3_EPOCHS if epochs is None else int(epochs)
     experiments = [dict(e) for e in (
         config.PHASE3_EXPERIMENTS if experiments is None else experiments)]
     if not experiments:
@@ -413,29 +504,59 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     n_classes = len(class_names)
 
     # ---- 1) hyperparameter-tuning experiments ----------------------------
+    # Test loader used to evaluate each experiment's best checkpoint as soon as
+    # it finishes (eval transforms only; selection stays purely validation-based).
+    criterion = nn.CrossEntropyLoss()
+    _, _, test_loader = data.build_loaders(
+        split, batch_size=config.BATCH_SIZE, num_workers=num_workers, augment=False)
+
     rows = []
     exp_results = {}
     for i, exp in enumerate(experiments, start=1):
         exp_name = str(exp["name"])
         exp_dir = (out_dir / "experiments" / exp_name) if save_outputs else None
-        print(f"\n=== {run_label} experiment {i}/{len(experiments)}: {exp_name} ===")
+        exp_epochs = int(epochs) if explicit_epochs else int(exp.get("epochs", default_epochs))
+        print(f"\n=== {run_label} experiment {i}/{len(experiments)}: {exp_name} "
+              f"({exp_epochs} epochs) ===")
         if resume and save_outputs and resume_from is not None:
             _seed_experiment_checkpoints(
                 resume_from / "experiments" / exp_name, exp_dir)
         res = run_experiment(
-            exp, split, dev, epochs, seed=seed, num_workers=num_workers,
+            exp, split, dev, exp_epochs, seed=seed, num_workers=num_workers,
             save_dir=exp_dir, resume=resume)
-        rows.append(res["summary"])
+        row = dict(res["summary"])
+        row["epochs_target"] = exp_epochs
+
+        # Evaluate this experiment's best checkpoint on the test set right away,
+        # so each finished experiment has its complete result on disk even if a
+        # later experiment is interrupted.  Model selection still uses val acc.
+        exp_eval, exp_figures = evaluate_model_on_test(
+            res["model"], test_loader, criterion, dev, class_names,
+            paths=split["X_test"], seed=seed,
+            title_prefix=exp_name, test_title="Public Figures test",
+            out_dir=exp_dir)
+        for fig in exp_figures.values():
+            plt.close(fig)
+        row["test_loss"] = float(exp_eval["test_loss"])
+        row["test_acc"] = float(exp_eval["test_acc"])
+
+        rows.append(row)
+        res["summary"] = row
         exp_results[exp_name] = res
+        if save_outputs and exp_dir is not None:
+            (exp_dir / "experiment_info.json").write_text(
+                json.dumps({k: _to_builtin(v) for k, v in row.items()}, indent=2),
+                encoding="utf-8")
+            _write_progress(out_dir, rows, run_label, total=len(experiments),
+                            finished=False)
         print(f"-> {exp_name}: best val acc "
-              f"{res['summary']['best_val_acc'] * 100:.2f}% "
-              f"(epoch {res['summary']['best_epoch']}), "
-              f"best val loss {res['summary']['best_val_loss']:.4f}")
+              f"{row['best_val_acc'] * 100:.2f}% "
+              f"(epoch {row['best_epoch']}), "
+              f"best val loss {row['best_val_loss']:.4f} | "
+              f"test acc {row['test_acc'] * 100:.2f}%")
 
     summary_df = pd.DataFrame(rows)
-    best_idx = int(np.lexsort((
-        summary_df["best_val_loss"].to_numpy(dtype=float),
-        -summary_df["best_val_acc"].to_numpy(dtype=float)))[0])
+    best_idx = _best_row_index(summary_df)
     best_row = dict(rows[best_idx])
     best_name = str(best_row["name"])
     best_cfg = next(e for e in experiments if str(e["name"]) == best_name)
@@ -459,10 +580,6 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
         model.load_state_dict(best_res["model"].state_dict())
 
     # ---- 3) test evaluation of the best improved model -------------------
-    best_batch_size = int(best_cfg.get("batch_size", config.PHASE2_BATCH_SIZE))
-    _, _, test_loader = data.build_loaders(
-        split, batch_size=best_batch_size, num_workers=num_workers, augment=False)
-    criterion = nn.CrossEntropyLoss()
     eval_out, test_figures = evaluate_model_on_test(
         model, test_loader, criterion, dev, class_names,
         paths=split["X_test"], seed=seed,
@@ -503,6 +620,8 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     total_tuning_time = float(sum(
         res["summary"]["total_time_sec"] for res in exp_results.values()))
     best_config_json = {str(k): _to_builtin(v) for k, v in best_cfg.items()}
+    epochs_targets = {str(r["name"]): int(r["epochs_target"]) for r in rows}
+    uniform_epochs = len(set(epochs_targets.values())) == 1
 
     run_info = {
         "run_label": run_label,
@@ -512,7 +631,9 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
         "best_config": best_config_json,
         "resume_from": str(resume_from) if resume_from is not None else None,
         "trainable_params": int(n_params),
-        "epochs_requested": int(epochs),
+        "epochs_requested": (int(next(iter(epochs_targets.values())))
+                             if uniform_epochs else epochs_targets),
+        "experiment_epochs": epochs_targets,
         "best_epoch": int(best_row["best_epoch"]),
         "best_val_acc": float(best_row["best_val_acc"]),
         "best_val_loss": float(best_row["best_val_loss"]),
@@ -531,6 +652,14 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
             {k: _to_builtin(v) for k, v in row.items()} for row in rows],
     }
 
+    if uniform_epochs:
+        exp_line = f"{len(experiments)} x {int(next(iter(epochs_targets.values())))} epochs"
+    else:
+        budgets = ", ".join(f"{name.split('_')[0]}={ep}"
+                            for name, ep in epochs_targets.items())
+        exp_line = (f"{len(experiments)} experiments, per-experiment epochs "
+                    f"({budgets})")
+
     summary_text = "\n".join([
         f"{run_label} - Improved CNN summary",
         f"Best experiment        : {best_name}",
@@ -542,7 +671,7 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
         f"Device                 : {dev}",
         f"Data                   : Public Figures | {len(split['X_train'])} train / "
         f"{len(split['X_val'])} val / {len(split['X_test'])} test",
-        f"Experiments run        : {len(experiments)} x {epochs} epochs "
+        f"Experiments run        : {exp_line} "
         f"(total tuning time {total_tuning_time:.1f} s)",
         f"Best epoch             : {best_row['best_epoch']} | "
         f"val loss {best_row['best_val_loss']:.4f} | "
@@ -553,7 +682,6 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
 
     # ---- 5) save summary / final artifacts --------------------------------
     if save_outputs:
-        summary_df.to_csv(out_dir / "experiments_summary.csv", index=False)
         (out_dir / "best_experiment.json").write_text(
             json.dumps({
                 "best_experiment": best_name,
@@ -575,6 +703,9 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
         comparison.to_csv(out_dir / "comparison_with_phase2.csv", index=False)
         (out_dir / "run_info.json").write_text(
             json.dumps(run_info, indent=2), encoding="utf-8")
+        # final summary table / chart / progress.md (overwrites the incremental ones)
+        _write_progress(out_dir, rows, run_label, total=len(experiments),
+                        finished=True)
 
     return {
         "model": model,
@@ -615,14 +746,15 @@ def main(argv=None):
                         help="do not write outputs")
     parser.add_argument("--extended", action="store_true",
                         help="run the Phase 3 extended configuration: only the experiments "
-                             "that were still improving at 15 epochs, for "
-                             "config.PHASE3_EXTENDED_EPOCHS epochs, outputs in "
-                             "outputs/phase3_extended (resuming from outputs/phase3 checkpoints)")
+                             "that were still improving at 15 epochs, each with its own epoch "
+                             "budget from config.PHASE3_EXTENDED_EPOCHS, outputs in "
+                             "outputs/phase3_extended (resuming from outputs/phase3 checkpoints); "
+                             "pass --epochs to override all budgets")
     args = parser.parse_args(argv)
 
     if args.extended:
         res = run_phase3(
-            epochs=config.PHASE3_EXTENDED_EPOCHS if args.epochs is None else args.epochs,
+            epochs=args.epochs,
             experiments=config.PHASE3_EXTENDED_EXPERIMENTS,
             device=args.device,
             output_dir=config.PHASE3_EXTENDED_OUTPUT_DIR,

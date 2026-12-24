@@ -22,7 +22,7 @@ src/
   phase3.py    # Phase 3 — improved CNN, hyperparameter tuning grid, comparison with Phase 2
 notebooks/
   project_colab.ipynb        # clones the repo and runs Phases 1-3 on Colab (6 experiments × 15 epochs)
-  phase3_extended.ipynb      # runs only the 5 still-improving Phase 3 experiments for 40 epochs
+  phase3_extended.ipynb      # runs only the 5 still-improving Phase 3 experiments (per-experiment epochs)
 data/          # datasets (not in git - ~366 MB)
 docs/          # assignment PDF and reports
 outputs/       # each phase's output (not in git): outputs/phase1, phase2, phase3, phase3_extended
@@ -53,7 +53,7 @@ pip install -r requirements.txt
 python -m src.phase1
 python -m src.phase2          # requires PyTorch; trains the baseline CNN
 python -m src.phase3          # runs the Phase 3 tuning grid and evaluates the best model
-python -m src.phase3 --extended   # Phase 3 extended: only the still-improving experiments, 40 epochs
+python -m src.phase3 --extended   # Phase 3 extended: still-improving experiments, per-experiment epochs
 ```
 
 Phase 1 outputs (tables as `.csv`, figures as `.png`, split indices as `.csv`) are written to
@@ -78,7 +78,11 @@ Phase 3 extended outputs go to `outputs/phase3_extended/` (same artifact layout 
 plus a 3-row comparison table: Phase 2 baseline, original 15-epoch Phase 3 run, extended run).
 When the previous `outputs/phase3/experiments/<name>/` checkpoints are present (locally, or on
 Colab after extracting the `phase_outputs.zip` from the main notebook), each experiment resumes
-from epoch 15 and only the remaining epochs are trained.
+from its last saved epoch instead of restarting.  Results are written incrementally: after
+every epoch the checkpoint is saved; after every finished experiment its best checkpoint is
+evaluated on the test set (metrics, confusion matrix, ROC, predictions stored in
+`experiments/<name>/`) and the shared `experiments_summary.csv`, `experiments_summary.png` and
+`progress.md` are updated, so an interrupted run keeps all completed experiments.
 
 Or on Colab: open `notebooks/project_colab.ipynb` for Phases 1–3 and
 `notebooks/phase3_extended.ipynb` for the extended Phase 3 run; both clone the repo, install
@@ -111,22 +115,27 @@ the requirements, prepare the data and run the pipelines.
 
 The 15-epoch results showed that `E2_no_dropout` converged at epoch 13 (best val acc 96.11%,
 then declined to 92.60% at epoch 15), while the other five experiments had their best epoch at
-epoch 15 with validation accuracy still rising and validation loss still falling:
+epoch 15 with validation accuracy still rising and validation loss still falling.  A first
+extended attempt (epochs 16–40, stopped at E4 epoch 20 by the Colab GPU limit) showed all five
+were still improving when it ended, so each experiment now gets its own epoch budget based on
+its growth:
 
-| Experiment | Best epoch | Best val acc | Val loss at epoch 15 |
+| Experiment | 15-epoch best | Extended attempt | Target epochs |
 |---|---|---|---|
-| `E1_bn_drop0.3_aug_adam_1e-3` | 15 | 71.69% | 1.0901 |
-| `E3_adam_lr3e-4` | 15 | 43.89% | 2.0662 |
-| `E4_sgd_lr1e-2` | 15 | 31.29% | 2.5761 |
-| `E5_batch64` | 15 | 64.23% | 1.3513 |
-| `E6_no_augmentation` | 15 | 73.97% | 0.9725 |
+| `E1_bn_drop0.3_aug_adam_1e-3` | 71.69% (ep 15) | 92.51% at ep 40, still slow rise | 60 |
+| `E3_adam_lr3e-4` | 43.89% (ep 15) | 84.26% at ep 40, ~+0.8%/epoch | 80 |
+| `E4_sgd_lr1e-2` | 31.29% (ep 15) | 50.09% at ep 20 before limit, ~+3.8%/epoch | 90 |
+| `E5_batch64` | 64.23% (ep 15) | not reached yet | 65 |
+| `E6_no_augmentation` | 73.97% (ep 15) | not reached yet | 55 |
 
-`PHASE3_EXTENDED_EXPERIMENTS` contains exactly these five (same configurations as Phase 3, so
-checkpoints are compatible) and `PHASE3_EXTENDED_EPOCHS = 40`. Run it via
-`notebooks/phase3_extended.ipynb` (Colab) or `python -m src.phase3 --extended`; it reuses
-`run_phase3` with `output_dir="outputs/phase3_extended"` and
-`resume_from="outputs/phase3"` — resuming each experiment from epoch 15 when the previous
-checkpoints are available, otherwise training from scratch for 40 epochs.
+`PHASE3_EXTENDED_EXPERIMENTS` contains exactly these five (same configurations as Phase 3,
+plus an `"epochs"` key each) and `PHASE3_EXTENDED_EPOCHS` maps each experiment to its target
+epochs (60/80/90/65/55); pass `epochs=...` to `run_phase3` / `--epochs` on the CLI to override
+all budgets.  Run it via `notebooks/phase3_extended.ipynb` (Colab) or
+`python -m src.phase3 --extended`; it reuses `run_phase3` with
+`output_dir="outputs/phase3_extended"` and `resume_from="outputs/phase3"`.  In the notebook
+the output directory is on Google Drive by default (`PERSIST_TO_DRIVE = True`), so every
+completed experiment / epoch survives Colab timeouts and the next session resumes from there.
 
 ## Phases
 

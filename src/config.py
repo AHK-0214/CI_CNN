@@ -79,18 +79,27 @@ PHASE3_EXPERIMENTS = [
 # In the 15-epoch tuning run, E2 (no dropout) converged around epoch 13 (best
 # val acc 96.11% at epoch 13, then fell to 92.60% at epoch 15), while the other
 # five experiments had their best epoch at epoch 15 with validation accuracy
-# still rising and validation loss still falling.  This extended run retrains
-# only those five experiments (same configurations, so checkpoints from the
-# 15-epoch run can be resumed) for PHASE3_EXTENDED_EPOCHS epochs.
+# still rising and validation loss still falling.  A first extended attempt
+# with 40 epochs showed that ALL five were still improving at epoch 40 (E1
+# 92.51% at epoch 40, E3 84.26% at epoch 40 and rising faster, E4 50.09% at
+# epoch 20 with +3.8%/epoch).  So each experiment now gets its own epoch budget
+# based on its observed growth (same configurations, so checkpoints from the
+# 15-epoch / 40-epoch runs can be resumed):
+#   E1: 60  (near convergence by 40 - +0.2%/epoch, small extra budget)
+#   E3: 80  (slower lr 3e-4 - still +0.8%/epoch at 40, needs the most after E4)
+#   E4: 90  (SGD - much slower, only at 50% after 20 epochs)
+#   E5: 65  (batch 64 was behind E1 at epoch 15, so a bit more than E1)
+#   E6: 55  (no augmentation was ahead of E1 at epoch 15, likely converges sooner)
 PHASE3_EXTENDED_OUTPUT_DIR = "outputs/phase3_extended"
-PHASE3_EXTENDED_EPOCHS     = 40
-PHASE3_EXTENDED_NAMES = [
-    "E1_bn_drop0.3_aug_adam_1e-3",
-    "E3_adam_lr3e-4",
-    "E4_sgd_lr1e-2",
-    "E5_batch64",
-    "E6_no_augmentation",
-]
+PHASE3_EXTENDED_EPOCHS = {
+    "E1_bn_drop0.3_aug_adam_1e-3": 60,
+    "E3_adam_lr3e-4": 80,
+    "E4_sgd_lr1e-2": 90,
+    "E5_batch64": 65,
+    "E6_no_augmentation": 55,
+}
+PHASE3_EXTENDED_NAMES = list(PHASE3_EXTENDED_EPOCHS)
 PHASE3_EXTENDED_EXPERIMENTS = [
-    e for e in PHASE3_EXPERIMENTS if e["name"] in PHASE3_EXTENDED_NAMES
+    {**e, "epochs": PHASE3_EXTENDED_EPOCHS[e["name"]]}
+    for e in PHASE3_EXPERIMENTS if e["name"] in PHASE3_EXTENDED_EPOCHS
 ]
