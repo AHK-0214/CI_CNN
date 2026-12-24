@@ -21,10 +21,11 @@ src/
   phase2.py    # Phase 2 — baseline CNN: training, test evaluation & analysis outputs
   phase3.py    # Phase 3 — improved CNN, hyperparameter tuning grid, comparison with Phase 2
 notebooks/
-  project_colab.ipynb   # clones the repo and runs the phases on Colab
+  project_colab.ipynb        # clones the repo and runs Phases 1-3 on Colab (6 experiments × 15 epochs)
+  phase3_extended.ipynb      # runs only the 5 still-improving Phase 3 experiments for 40 epochs
 data/          # datasets (not in git - ~366 MB)
 docs/          # assignment PDF and reports
-outputs/       # each phase's output (not in git): outputs/phase1, outputs/phase2, outputs/phase3
+outputs/       # each phase's output (not in git): outputs/phase1, phase2, phase3, phase3_extended
 ```
 
 ## Datasets
@@ -52,6 +53,7 @@ pip install -r requirements.txt
 python -m src.phase1
 python -m src.phase2          # requires PyTorch; trains the baseline CNN
 python -m src.phase3          # runs the Phase 3 tuning grid and evaluates the best model
+python -m src.phase3 --extended   # Phase 3 extended: only the still-improving experiments, 40 epochs
 ```
 
 Phase 1 outputs (tables as `.csv`, figures as `.png`, split indices as `.csv`) are written to
@@ -72,8 +74,15 @@ confusion matrix, ROC, sample predictions, misclassified), and `comparison_with_
 Each experiment is resumed from its own checkpoint when the configuration matches; pass
 `--no-resume` to retrain all experiments from scratch.
 
-Or on Colab: open `notebooks/project_colab.ipynb`, which clones the repo, installs the
-requirements, prepares the data and runs the phases.
+Phase 3 extended outputs go to `outputs/phase3_extended/` (same artifact layout as Phase 3,
+plus a 3-row comparison table: Phase 2 baseline, original 15-epoch Phase 3 run, extended run).
+When the previous `outputs/phase3/experiments/<name>/` checkpoints are present (locally, or on
+Colab after extracting the `phase_outputs.zip` from the main notebook), each experiment resumes
+from epoch 15 and only the remaining epochs are trained.
+
+Or on Colab: open `notebooks/project_colab.ipynb` for Phases 1–3 and
+`notebooks/phase3_extended.ipynb` for the extended Phase 3 run; both clone the repo, install
+the requirements, prepare the data and run the pipelines.
 
 ## Phase 2 baseline at a glance
 
@@ -97,6 +106,27 @@ requirements, prepares the data and runs the phases.
   learning rate, optimizer (Adam / SGD), batch size, and augmentation. Best validation accuracy
   wins; its best checkpoint is evaluated on the test set and compared with Phase 2.
 * Shared training/evaluation logic lives in `src/engine.py` (used by both Phase 2 and Phase 3).
+
+### Phase 3 extended run (longer training for the still-improving experiments)
+
+The 15-epoch results showed that `E2_no_dropout` converged at epoch 13 (best val acc 96.11%,
+then declined to 92.60% at epoch 15), while the other five experiments had their best epoch at
+epoch 15 with validation accuracy still rising and validation loss still falling:
+
+| Experiment | Best epoch | Best val acc | Val loss at epoch 15 |
+|---|---|---|---|
+| `E1_bn_drop0.3_aug_adam_1e-3` | 15 | 71.69% | 1.0901 |
+| `E3_adam_lr3e-4` | 15 | 43.89% | 2.0662 |
+| `E4_sgd_lr1e-2` | 15 | 31.29% | 2.5761 |
+| `E5_batch64` | 15 | 64.23% | 1.3513 |
+| `E6_no_augmentation` | 15 | 73.97% | 0.9725 |
+
+`PHASE3_EXTENDED_EXPERIMENTS` contains exactly these five (same configurations as Phase 3, so
+checkpoints are compatible) and `PHASE3_EXTENDED_EPOCHS = 40`. Run it via
+`notebooks/phase3_extended.ipynb` (Colab) or `python -m src.phase3 --extended`; it reuses
+`run_phase3` with `output_dir="outputs/phase3_extended"` and
+`resume_from="outputs/phase3"` — resuming each experiment from epoch 15 when the previous
+checkpoints are available, otherwise training from scratch for 40 epochs.
 
 ## Phases
 

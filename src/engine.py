@@ -297,9 +297,16 @@ def fit_model(model, train_loader, val_loader, criterion, optimizer, device, epo
             else:
                 log("Existing checkpoint uses different configuration -> "
                     "training from scratch.")
+                # drop stale files so an old best_model.pt is not restored later
+                for stale in (last_ckpt_path, best_ckpt_path):
+                    if stale is not None and stale.exists():
+                        stale.unlink()
         except Exception as exc:  # corrupted / incompatible checkpoint
             log(f"Could not resume from {last_ckpt_path} ({exc}); "
                 "training from scratch.")
+            for stale in (last_ckpt_path, best_ckpt_path):
+                if stale is not None and stale.exists():
+                    stale.unlink()
 
     allowed_resume_epochs = start_epoch - 1
     if epochs < allowed_resume_epochs:

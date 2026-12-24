@@ -74,3 +74,23 @@ PHASE3_EXPERIMENTS = [
      "optimizer": "adam", "lr": 1e-3, "batch_size": 32,
      "weight_decay": 1e-4, "dropout": 0.3, "augment": False},
 ]
+
+# ---- Phase 3 extended: longer training for the still-improving experiments -
+# In the 15-epoch tuning run, E2 (no dropout) converged around epoch 13 (best
+# val acc 96.11% at epoch 13, then fell to 92.60% at epoch 15), while the other
+# five experiments had their best epoch at epoch 15 with validation accuracy
+# still rising and validation loss still falling.  This extended run retrains
+# only those five experiments (same configurations, so checkpoints from the
+# 15-epoch run can be resumed) for PHASE3_EXTENDED_EPOCHS epochs.
+PHASE3_EXTENDED_OUTPUT_DIR = "outputs/phase3_extended"
+PHASE3_EXTENDED_EPOCHS     = 40
+PHASE3_EXTENDED_NAMES = [
+    "E1_bn_drop0.3_aug_adam_1e-3",
+    "E3_adam_lr3e-4",
+    "E4_sgd_lr1e-2",
+    "E5_batch64",
+    "E6_no_augmentation",
+]
+PHASE3_EXTENDED_EXPERIMENTS = [
+    e for e in PHASE3_EXPERIMENTS if e["name"] in PHASE3_EXTENDED_NAMES
+]

@@ -47,6 +47,18 @@ Outputs are written to ``outputs/phase3/``::
 Run as a script::
 
     python -m src.phase3
+
+Extended run (``python -m src.phase3 --extended`` or
+``notebooks/phase3_extended.ipynb``): in the 15-epoch grid, ``E2_no_dropout``
+converged at epoch 13 (best val acc 96.11%, then declined), while the other
+five experiments were still improving at epoch 15 (their best epoch was 15).
+The extended run trains only those five (``config.PHASE3_EXTENDED_EXPERIMENTS``)
+for :data:`config.PHASE3_EXTENDED_EPOCHS` epochs, writes to
+``outputs/phase3_extended/`` and -- when the 15-epoch checkpoints from
+``outputs/phase3/`` are present -- resumes each experiment from epoch 15
+instead of restarting.  All the pipeline/code is shared with the main run;
+only the experiment list, epoch budget, output directory and comparison label
+change.
 """
 from __future__ import annotations
 
@@ -133,6 +145,28 @@ def _summary_row(exp: dict, exp_name: str, fit: dict, history: pd.DataFrame,
     }
 
 
+def _seed_experiment_checkpoints(src_dir, dst_dir) -> int:
+    """
+    Copy previous checkpoints from *src_dir* into *dst_dir* when *dst_dir* has
+    none yet.  This lets a Phase 3 extended run resume an experiment from the
+    epoch where the 15-epoch run stopped instead of training it from scratch.
+    Returns the number of files copied.
+    """
+    src_dir, dst_dir = Path(src_dir), Path(dst_dir)
+    if not src_dir.is_dir():
+        return 0
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for fname in ("last_checkpoint.pt", "best_model.pt"):
+        src_f, dst_f = src_dir / fname, dst_dir / fname
+        if src_f.exists() and not dst_f.exists():
+            shutil.copyfile(src_f, dst_f)
+            copied += 1
+    if copied:
+        print(f"  Restored {copied} checkpoint file(s) from {src_dir} -> resuming.")
+    return copied
+
+
 def run_experiment(exp: dict, split: dict, device, epochs: int, *,
                    seed: int = config.SEED, num_workers: int = 0,
                    save_dir=None, resume: bool = True,
@@ -212,9 +246,9 @@ def run_experiment(exp: dict, split: dict, device, epochs: int, *,
     }
 
 
-def load_phase2_reference():
-    """Load the Phase 2 baseline metrics/timings if they exist on disk."""
-    out = Path(config.PHASE2_OUTPUT_DIR)
+def _load_reference(out_dir):
+    """Load a previous run's ``run_info.json`` + ``metrics.csv`` if both exist."""
+    out = Path(out_dir)
     info_path = out / "run_info.json"
     metrics_path = out / "metrics.csv"
     if not (info_path.exists() and metrics_path.exists()):
@@ -228,62 +262,120 @@ def load_phase2_reference():
     return {"info": info, "metrics": vals}
 
 
+def load_phase2_reference():
+    """Load the Phase 2 baseline metrics/timings if they exist on disk."""
+    return _load_reference(config.PHASE2_OUTPUT_DIR)
+
+
+def load_phase3_reference(out_dir=None):
+    """Load the original (15-epoch) Phase 3 results if they exist on disk."""
+    return _load_reference(config.PHASE3_OUTPUT_DIR if out_dir is None else out_dir)
+
+
+# Column order shared by every row of the comparison table.
+_COMPARISON_COLS = [
+    "Model", "Best epoch", "Best val accuracy", "Best val loss", "Test loss",
+    "Test accuracy", "Precision (macro)", "Recall (macro)", "F1-score (macro)",
+    "AUC (macro, one-vs-rest)", "AUC (micro, one-vs-rest)", "Top-5 accuracy",
+    "Trainable params", "Training time (s)",
+]
+
+
+def _comparison_row(label, *, best_epoch, best_val_acc, best_val_loss,
+                    test_loss, test_acc, metrics, trainable_params,
+                    training_time):
+    """One row of the comparison table, shared by baseline / Phase 3 / extended."""
+    return {
+        "Model": label,
+        "Best epoch": best_epoch,
+        "Best val accuracy": best_val_acc,
+        "Best val loss": best_val_loss,
+        "Test loss": test_loss,
+        "Test accuracy": test_acc,
+        "Precision (macro)": metrics.get("Precision (macro)"),
+        "Recall (macro)": metrics.get("Recall (macro)"),
+        "F1-score (macro)": metrics.get("F1-score (macro)"),
+        "AUC (macro, one-vs-rest)": metrics.get("AUC (macro, one-vs-rest)"),
+        "AUC (micro, one-vs-rest)": metrics.get("AUC (micro, one-vs-rest)"),
+        "Top-5 accuracy": metrics.get("Top-5 accuracy"),
+        "Trainable params": trainable_params,
+        "Training time (s)": training_time,
+    }
+
+
+def _reference_row(label: str, ref: dict) -> dict:
+    """Build a comparison row from a loaded reference run (``_load_reference``)."""
+    info, m = ref["info"], ref["metrics"]
+    return _comparison_row(
+        label,
+        best_epoch=info.get("best_epoch"),
+        best_val_acc=info.get("best_val_acc"),
+        best_val_loss=info.get("best_val_loss"),
+        test_loss=info.get("test_loss"),
+        test_acc=info.get("test_acc"),
+        metrics=m,
+        trainable_params=info.get("trainable_params"),
+        training_time=info.get("total_training_time_sec",
+                              info.get("best_experiment_train_time_sec")),
+    )
+
+
 def build_comparison(phase2_ref, phase3_row: dict, phase3_metrics: dict,
-                     best_name: str) -> pd.DataFrame:
-    """Comparison table: Phase 2 baseline vs Phase 3 improved model."""
+                     best_name: str, phase3_ref=None,
+                     run_label: str = "Phase 3") -> pd.DataFrame:
+    """
+    Comparison table: Phase 2 baseline vs the current improved model, with an
+    optional middle row for a previous Phase 3 run (used by the extended run).
+    """
     rows = []
     if phase2_ref is not None:
-        info = phase2_ref["info"]
-        m = phase2_ref["metrics"]
-        rows.append({
-            "Model": "BaselineCNN (Phase 2)",
-            "Best epoch": info.get("best_epoch"),
-            "Best val accuracy": info.get("best_val_acc"),
-            "Best val loss": info.get("best_val_loss"),
-            "Test loss": info.get("test_loss"),
-            "Test accuracy": info.get("test_acc"),
-            "Precision (macro)": m.get("Precision (macro)"),
-            "Recall (macro)": m.get("Recall (macro)"),
-            "F1-score (macro)": m.get("F1-score (macro)"),
-            "AUC (macro, one-vs-rest)": m.get("AUC (macro, one-vs-rest)"),
-            "AUC (micro, one-vs-rest)": m.get("AUC (micro, one-vs-rest)"),
-            "Top-5 accuracy": m.get("Top-5 accuracy"),
-            "Trainable params": info.get("trainable_params"),
-            "Training time (s)": info.get("total_training_time_sec"),
-        })
-    rows.append({
-        "Model": f"ImprovedCNN (Phase 3, best: {best_name})",
-        "Best epoch": phase3_row.get("best_epoch"),
-        "Best val accuracy": phase3_row.get("best_val_acc"),
-        "Best val loss": phase3_row.get("best_val_loss"),
-        "Test loss": phase3_row.get("test_loss"),
-        "Test accuracy": phase3_row.get("test_acc"),
-        "Precision (macro)": phase3_metrics.get("Precision (macro)"),
-        "Recall (macro)": phase3_metrics.get("Recall (macro)"),
-        "F1-score (macro)": phase3_metrics.get("F1-score (macro)"),
-        "AUC (macro, one-vs-rest)": phase3_metrics.get("AUC (macro, one-vs-rest)"),
-        "AUC (micro, one-vs-rest)": phase3_metrics.get("AUC (micro, one-vs-rest)"),
-        "Top-5 accuracy": phase3_metrics.get("Top-5 accuracy"),
-        "Trainable params": phase3_row.get("trainable_params"),
-        "Training time (s)": phase3_row.get("total_time_sec"),
-    })
-    return pd.DataFrame(rows)
+        rows.append(_reference_row("BaselineCNN (Phase 2)", phase2_ref))
+    if phase3_ref is not None:
+        ref_info = phase3_ref["info"]
+        ref_epochs = ref_info.get("epochs_requested")
+        ref_best = ref_info.get("best_experiment", "?")
+        ref_prefix = "Phase 3" if run_label == "Phase 3" else "Phase 3 original run"
+        rows.append(_reference_row(
+            f"ImprovedCNN ({ref_prefix}, {ref_epochs or 15} epochs, best: {ref_best})",
+            phase3_ref))
+    rows.append(_comparison_row(
+        f"ImprovedCNN ({run_label}, best: {best_name})",
+        best_epoch=phase3_row.get("best_epoch"),
+        best_val_acc=phase3_row.get("best_val_acc"),
+        best_val_loss=phase3_row.get("best_val_loss"),
+        test_loss=phase3_row.get("test_loss"),
+        test_acc=phase3_row.get("test_acc"),
+        metrics=phase3_metrics,
+        trainable_params=phase3_row.get("trainable_params"),
+        training_time=phase3_row.get("total_time_sec"),
+    ))
+    return pd.DataFrame(rows, columns=_COMPARISON_COLS)
 
 
 # ---------------------------------------------------------------------------
 # Phase 3 pipeline
 # ---------------------------------------------------------------------------
 def run_phase3(epochs=None, experiments=None, device=None, resume=True,
-               save_outputs=True, seed=None, num_workers=None):
+               save_outputs=True, seed=None, num_workers=None, *,
+               output_dir=None, resume_from=None, run_label="Phase 3"):
     """
     Run the Phase 3 hyperparameter-tuning grid and evaluate the best improved
     CNN on the Public Figures test set.
 
     Parameters default to :mod:`src.config` (``PHASE3_EPOCHS``,
     ``PHASE3_EXPERIMENTS``).  Each experiment has its own checkpoint under
-    ``outputs/phase3/experiments/<name>/`` and is resumed automatically when
+    ``<output_dir>/experiments/<name>/`` and is resumed automatically when
     ``resume=True`` and the configuration matches; pass ``resume=False`` to
     retrain every experiment from scratch.
+
+    Extra keyword arguments (used by the extended run):
+
+    * ``output_dir`` -- where to write outputs (default ``config.PHASE3_OUTPUT_DIR``).
+    * ``resume_from`` -- earlier Phase 3 output directory whose per-experiment
+      checkpoints are copied in first when the destination has none, so the
+      run continues from the previous epoch budget instead of restarting.
+    * ``run_label`` -- label used in the comparison table / summary heading
+      (e.g. ``"Phase 3 extended"``).
 
     Returns a dict with ``model`` (best experiment's best checkpoint),
     ``summary`` (experiments DataFrame), ``best_experiment``, ``best_config``,
@@ -309,7 +401,8 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
             "Run the dataset cell of notebooks/project_colab.ipynb first.")
 
     dev = get_device(device)
-    out_dir = Path(config.PHASE3_OUTPUT_DIR)
+    out_dir = Path(config.PHASE3_OUTPUT_DIR if output_dir is None else output_dir)
+    resume_from = Path(resume_from) if resume_from is not None else None
     if save_outputs:
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "experiments").mkdir(parents=True, exist_ok=True)
@@ -325,7 +418,10 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     for i, exp in enumerate(experiments, start=1):
         exp_name = str(exp["name"])
         exp_dir = (out_dir / "experiments" / exp_name) if save_outputs else None
-        print(f"\n=== Phase 3 experiment {i}/{len(experiments)}: {exp_name} ===")
+        print(f"\n=== {run_label} experiment {i}/{len(experiments)}: {exp_name} ===")
+        if resume and save_outputs and resume_from is not None:
+            _seed_experiment_checkpoints(
+                resume_from / "experiments" / exp_name, exp_dir)
         res = run_experiment(
             exp, split, dev, epochs, seed=seed, num_workers=num_workers,
             save_dir=exp_dir, resume=resume)
@@ -378,7 +474,7 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     # ---- 4) figures, comparison, run info --------------------------------
     experiments_fig = viz.plot_experiments_summary(
         summary_df,
-        title="Phase 3 - hyperparameter tuning (best validation accuracy)")
+        title=f"{run_label} - hyperparameter tuning (best validation accuracy)")
     training_curves_fig = viz.plot_training_curves(
         best_history,
         title=f"Improved CNN ({best_name}) - training curves (Public Figures)")
@@ -394,8 +490,14 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     best_row_with_test["test_loss"] = float(test_loss)
     best_row_with_test["test_acc"] = float(test_acc)
     phase2_ref = load_phase2_reference()
+    # For a run written elsewhere (e.g. extended), also show the original
+    # 15-epoch Phase 3 result if its outputs are available.
+    prev_phase3_ref = None
+    if out_dir.resolve() != Path(config.PHASE3_OUTPUT_DIR).resolve():
+        prev_phase3_ref = load_phase3_reference(config.PHASE3_OUTPUT_DIR)
     comparison = build_comparison(
-        phase2_ref, best_row_with_test, metrics_values, best_name)
+        phase2_ref, best_row_with_test, metrics_values, best_name,
+        phase3_ref=prev_phase3_ref, run_label=run_label)
 
     best_train_time = float(best_history["epoch_time_sec"].sum()) if len(best_history) else 0.0
     total_tuning_time = float(sum(
@@ -403,10 +505,12 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     best_config_json = {str(k): _to_builtin(v) for k, v in best_cfg.items()}
 
     run_info = {
+        "run_label": run_label,
         "model": "ImprovedCNN" if best_model_type == "improved" else type(model).__name__,
         "model_type": best_model_type,
         "best_experiment": best_name,
         "best_config": best_config_json,
+        "resume_from": str(resume_from) if resume_from is not None else None,
         "trainable_params": int(n_params),
         "epochs_requested": int(epochs),
         "best_epoch": int(best_row["best_epoch"]),
@@ -428,7 +532,7 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     }
 
     summary_text = "\n".join([
-        "Phase 3 - Improved CNN summary",
+        f"{run_label} - Improved CNN summary",
         f"Best experiment        : {best_name}",
         f"Model                  : {type(model).__name__} (from scratch, no pretrained weights)",
         f"Trainable parameters   : {n_params:,}  (limit: {config.PHASE3_MAX_PARAMS:,})",
@@ -508,11 +612,26 @@ def main(argv=None):
     parser.add_argument("--no-resume", action="store_true",
                         help="retrain every experiment from scratch")
     parser.add_argument("--no-save", action="store_true",
-                        help="do not write outputs/phase3")
+                        help="do not write outputs")
+    parser.add_argument("--extended", action="store_true",
+                        help="run the Phase 3 extended configuration: only the experiments "
+                             "that were still improving at 15 epochs, for "
+                             "config.PHASE3_EXTENDED_EPOCHS epochs, outputs in "
+                             "outputs/phase3_extended (resuming from outputs/phase3 checkpoints)")
     args = parser.parse_args(argv)
 
-    res = run_phase3(epochs=args.epochs, device=args.device,
-                     resume=not args.no_resume, save_outputs=not args.no_save)
+    if args.extended:
+        res = run_phase3(
+            epochs=config.PHASE3_EXTENDED_EPOCHS if args.epochs is None else args.epochs,
+            experiments=config.PHASE3_EXTENDED_EXPERIMENTS,
+            device=args.device,
+            output_dir=config.PHASE3_EXTENDED_OUTPUT_DIR,
+            resume_from=config.PHASE3_OUTPUT_DIR,
+            run_label="Phase 3 extended",
+            resume=not args.no_resume, save_outputs=not args.no_save)
+    else:
+        res = run_phase3(epochs=args.epochs, device=args.device,
+                         resume=not args.no_resume, save_outputs=not args.no_save)
 
     print()
     print(res["summary_text"])
