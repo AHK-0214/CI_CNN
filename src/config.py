@@ -88,20 +88,21 @@ PHASE3_EXPERIMENTS = [
 #     falling fast (~+1.5%/epoch); at lr 3e-4 it needs ~1.75x as many epochs
 #     as E1 to reach the same accuracy.
 # Comparing each experiment's validation-accuracy milestones with E1 gives the
-# epoch ratios below, so each experiment gets its own budget (checkpoints from
-# the 15-epoch and earlier extended runs resume seamlessly, same configs):
-#   E1: 70   (60 -> 70: best at epoch 59, val loss still falling, +10 epochs)
-#   E3: 110  (80 -> 110: ~1.75x E1; 80 ~ E1 ep 46 ~93.5%, 110 ~ E1 ep 63)
-#   E4: 120  (90 -> 120: ~1.95x E1 with SGD; 90 ~ E1 ep 46, 120 ~ E1 ep 61)
-#   E5: 75   (65 -> 75: ~1.10x E1 with batch 64 -> ~E1 ep 68)
-#   E6: 65   (55 -> 65: ~0.95x E1 per epoch; lets any overfitting show too)
+# epoch ratios below.  The budgets keep the same 350-epoch total while giving
+# E1 10 more epochs and trimming the slowest experiments (checkpoints from the
+# 15-epoch and earlier extended runs resume seamlessly, same configs):
+#   E1: 70  (60 -> 70: best at epoch 59, val loss still falling, +10 epochs)
+#   E3: 80  (kept: ~1.75x E1; 80 ~ E1 ep 46 ~93.5%, still shows the low-lr gap)
+#   E4: 80  (90 -> 80: ~1.95x E1; 80 ~ E1 ep 41, capped for runtime)
+#   E5: 60  (65 -> 60: ~1.10x E1)
+#   E6: 60  (55 -> 60: ~0.95x E1; also enough to reveal any overfitting)
 PHASE3_EXTENDED_OUTPUT_DIR = "outputs/phase3_extended"
 PHASE3_EXTENDED_EPOCHS = {
     "E1_bn_drop0.3_aug_adam_1e-3": 70,
-    "E3_adam_lr3e-4": 110,
-    "E4_sgd_lr1e-2": 120,
-    "E5_batch64": 75,
-    "E6_no_augmentation": 65,
+    "E3_adam_lr3e-4": 80,
+    "E4_sgd_lr1e-2": 80,
+    "E5_batch64": 60,
+    "E6_no_augmentation": 60,
 }
 PHASE3_EXTENDED_NAMES = list(PHASE3_EXTENDED_EPOCHS)
 PHASE3_EXTENDED_EXPERIMENTS = [

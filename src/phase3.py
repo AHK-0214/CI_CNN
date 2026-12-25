@@ -56,7 +56,7 @@ The latest Colab extended outputs showed E1 still improving at 60 epochs (best
 val acc 95.83% at epoch 59, test acc 92.77%, val loss still falling) and E3
 still rising at epoch 34 (78.94%, ~1.75x slower than E1 per epoch), so each
 experiment gets its own epoch budget in ``config.PHASE3_EXTENDED_EPOCHS``
-(E1 70, E3 110, E4 120, E5 75, E6 65).  The extended run trains only those
+(E1 70, E3 80, E4 80, E5 60, E6 60).  The extended run trains only those
 five (``config.PHASE3_EXTENDED_EXPERIMENTS``), writes to
 ``outputs/phase3_extended/`` and -- when previous checkpoints from
 ``outputs/phase3/`` (or an earlier extended run) are present -- resumes each

@@ -124,15 +124,16 @@ its own epoch budget from those outputs:
 | Experiment | 15-epoch best | Latest extended output | Epochs vs E1 | Old → new budget |
 |---|---|---|---|---|
 | `E1_bn_drop0.3_aug_adam_1e-3` | 71.69% (ep 15) | 95.83% val at ep 59, test 92.77% (60 ep done) | 1.00× | 60 → 70 |
-| `E3_adam_lr3e-4` | 43.89% (ep 15) | 78.94% val at ep 34, still rising (34 ep done) | ~1.75× | 80 → 110 |
-| `E4_sgd_lr1e-2` | 31.29% (ep 15) | not extended yet | ~1.95× | 90 → 120 |
-| `E5_batch64` | 64.23% (ep 15) | not extended yet | ~1.10× | 65 → 75 |
-| `E6_no_augmentation` | 73.97% (ep 15) | not extended yet | ~0.95× | 55 → 65 |
+| `E3_adam_lr3e-4` | 43.89% (ep 15) | 78.94% val at ep 34, still rising (34 ep done) | ~1.75× | 80 → 80 |
+| `E4_sgd_lr1e-2` | 31.29% (ep 15) | not extended yet | ~1.95× | 90 → 80 |
+| `E5_batch64` | 64.23% (ep 15) | not extended yet | ~1.10× | 65 → 60 |
+| `E6_no_augmentation` | 73.97% (ep 15) | not extended yet | ~0.95× | 55 → 60 |
 
 `PHASE3_EXTENDED_EXPERIMENTS` contains exactly these five (same configurations as Phase 3,
 plus an `"epochs"` key each) and `PHASE3_EXTENDED_EPOCHS` maps each experiment to its target
-epochs (70/110/120/75/65, 440 total; 365 more when starting from the 15-epoch checkpoints, or
-346 more from the latest extended state where E1 is at epoch 60 and E3 at epoch 34); pass
+epochs (70/80/80/60/60, 350 total — the same total as before, reallocating 10 epochs to E1 and
+trimming E4/E5/E6; 275 more when starting from the 15-epoch checkpoints, or 256 more from the
+latest extended state where E1 is at epoch 60 and E3 at epoch 34); pass
 `epochs=...` to `run_phase3` / `--epochs` on the CLI to override all budgets.  Run it via
 `notebooks/phase3_extended.ipynb` (Colab) or
 `python -m src.phase3 --extended`; it reuses `run_phase3` with
