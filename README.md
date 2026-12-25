@@ -115,23 +115,26 @@ the requirements, prepare the data and run the pipelines.
 
 The 15-epoch results showed that `E2_no_dropout` converged at epoch 13 (best val acc 96.11%,
 then declined to 92.60% at epoch 15), while the other five experiments had their best epoch at
-epoch 15 with validation accuracy still rising and validation loss still falling.  A first
-extended attempt (epochs 16–40, stopped at E4 epoch 20 by the Colab GPU limit) showed all five
-were still improving when it ended, so each experiment now gets its own epoch budget based on
-its growth:
+epoch 15 with validation accuracy still rising and validation loss still falling.  The latest
+Colab extended outputs completed **E1 to 60 epochs** (best val acc 95.83% at epoch 59, test
+acc 92.77%, val loss still falling) and **E3 to 34 epochs** (val acc 78.94% at epoch 34, still
+rising fast and needing about 1.75× E1's epochs per accuracy level).  Each experiment now gets
+its own epoch budget from those outputs:
 
-| Experiment | 15-epoch best | Extended attempt | Target epochs |
-|---|---|---|---|
-| `E1_bn_drop0.3_aug_adam_1e-3` | 71.69% (ep 15) | 92.51% at ep 40, still slow rise | 60 |
-| `E3_adam_lr3e-4` | 43.89% (ep 15) | 84.26% at ep 40, ~+0.8%/epoch | 80 |
-| `E4_sgd_lr1e-2` | 31.29% (ep 15) | 50.09% at ep 20 before limit, ~+3.8%/epoch | 90 |
-| `E5_batch64` | 64.23% (ep 15) | not reached yet | 65 |
-| `E6_no_augmentation` | 73.97% (ep 15) | not reached yet | 55 |
+| Experiment | 15-epoch best | Latest extended output | Epochs vs E1 | Old → new budget |
+|---|---|---|---|---|
+| `E1_bn_drop0.3_aug_adam_1e-3` | 71.69% (ep 15) | 95.83% val at ep 59, test 92.77% (60 ep done) | 1.00× | 60 → 70 |
+| `E3_adam_lr3e-4` | 43.89% (ep 15) | 78.94% val at ep 34, still rising (34 ep done) | ~1.75× | 80 → 110 |
+| `E4_sgd_lr1e-2` | 31.29% (ep 15) | not extended yet | ~1.95× | 90 → 120 |
+| `E5_batch64` | 64.23% (ep 15) | not extended yet | ~1.10× | 65 → 75 |
+| `E6_no_augmentation` | 73.97% (ep 15) | not extended yet | ~0.95× | 55 → 65 |
 
 `PHASE3_EXTENDED_EXPERIMENTS` contains exactly these five (same configurations as Phase 3,
 plus an `"epochs"` key each) and `PHASE3_EXTENDED_EPOCHS` maps each experiment to its target
-epochs (60/80/90/65/55); pass `epochs=...` to `run_phase3` / `--epochs` on the CLI to override
-all budgets.  Run it via `notebooks/phase3_extended.ipynb` (Colab) or
+epochs (70/110/120/75/65, 440 total; 365 more when starting from the 15-epoch checkpoints, or
+346 more from the latest extended state where E1 is at epoch 60 and E3 at epoch 34); pass
+`epochs=...` to `run_phase3` / `--epochs` on the CLI to override all budgets.  Run it via
+`notebooks/phase3_extended.ipynb` (Colab) or
 `python -m src.phase3 --extended`; it reuses `run_phase3` with
 `output_dir="outputs/phase3_extended"` and `resume_from="outputs/phase3"`.  In the notebook
 the output directory is on Google Drive by default (`PERSIST_TO_DRIVE = True`), so every

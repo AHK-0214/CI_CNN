@@ -79,24 +79,29 @@ PHASE3_EXPERIMENTS = [
 # In the 15-epoch tuning run, E2 (no dropout) converged around epoch 13 (best
 # val acc 96.11% at epoch 13, then fell to 92.60% at epoch 15), while the other
 # five experiments had their best epoch at epoch 15 with validation accuracy
-# still rising and validation loss still falling.  A first extended attempt
-# with 40 epochs showed that ALL five were still improving at epoch 40 (E1
-# 92.51% at epoch 40, E3 84.26% at epoch 40 and rising faster, E4 50.09% at
-# epoch 20 with +3.8%/epoch).  So each experiment now gets its own epoch budget
-# based on its observed growth (same configurations, so checkpoints from the
-# 15-epoch / 40-epoch runs can be resumed):
-#   E1: 60  (near convergence by 40 - +0.2%/epoch, small extra budget)
-#   E3: 80  (slower lr 3e-4 - still +0.8%/epoch at 40, needs the most after E4)
-#   E4: 90  (SGD - much slower, only at 50% after 20 epochs)
-#   E5: 65  (batch 64 was behind E1 at epoch 15, so a bit more than E1)
-#   E6: 55  (no augmentation was ahead of E1 at epoch 15, likely converges sooner)
+# still rising and validation loss still falling.  The latest Colab extended
+# outputs showed:
+#   - E1 at 60 epochs: best val acc 95.83% at epoch 59 (test acc 92.77%),
+#     val loss still falling (0.2359 at epoch 49 -> 0.1791 at epoch 59) and
+#     train acc only 82% (strong augmentation + dropout) -> still improving.
+#   - E3 at 34 epochs: best val acc 78.94% at epoch 34, val loss 0.7772 and
+#     falling fast (~+1.5%/epoch); at lr 3e-4 it needs ~1.75x as many epochs
+#     as E1 to reach the same accuracy.
+# Comparing each experiment's validation-accuracy milestones with E1 gives the
+# epoch ratios below, so each experiment gets its own budget (checkpoints from
+# the 15-epoch and earlier extended runs resume seamlessly, same configs):
+#   E1: 70   (60 -> 70: best at epoch 59, val loss still falling, +10 epochs)
+#   E3: 110  (80 -> 110: ~1.75x E1; 80 ~ E1 ep 46 ~93.5%, 110 ~ E1 ep 63)
+#   E4: 120  (90 -> 120: ~1.95x E1 with SGD; 90 ~ E1 ep 46, 120 ~ E1 ep 61)
+#   E5: 75   (65 -> 75: ~1.10x E1 with batch 64 -> ~E1 ep 68)
+#   E6: 65   (55 -> 65: ~0.95x E1 per epoch; lets any overfitting show too)
 PHASE3_EXTENDED_OUTPUT_DIR = "outputs/phase3_extended"
 PHASE3_EXTENDED_EPOCHS = {
-    "E1_bn_drop0.3_aug_adam_1e-3": 60,
-    "E3_adam_lr3e-4": 80,
-    "E4_sgd_lr1e-2": 90,
-    "E5_batch64": 65,
-    "E6_no_augmentation": 55,
+    "E1_bn_drop0.3_aug_adam_1e-3": 70,
+    "E3_adam_lr3e-4": 110,
+    "E4_sgd_lr1e-2": 120,
+    "E5_batch64": 75,
+    "E6_no_augmentation": 65,
 }
 PHASE3_EXTENDED_NAMES = list(PHASE3_EXTENDED_EPOCHS)
 PHASE3_EXTENDED_EXPERIMENTS = [
