@@ -1,0 +1,378 @@
+"""
+Snapshot helpers: restore saved outputs and load them without retraining.
+
+The Colab notebook has a ``RERUN_TRAINING`` switch.  When it is ``False``
+(default) the notebook restores the saved ``outputs/`` snapshot and calls the
+``load_phase*_outputs`` helpers below, which rebuild the same result
+dictionaries that the ``run_phase*`` functions return (tables, histories and
+figures loaded from disk) without running any training.
+
+All functions here are torch-free except ``load_phase3_outputs``'s optional
+comparison rebuild, which only imports :mod:`src.phase3` lazily.
+"""
+from __future__ import annotations
+
+import json
+import zipfile
+from pathlib import Path
+
+import pandas as pd
+from PIL import Image
+
+from . import config
+
+
+# ---------------------------------------------------------------------------
+# Snapshot restoration
+# ---------------------------------------------------------------------------
+def _dir_has_files(path: Path) -> bool:
+    return path.is_dir() and any(p.is_file() for p in path.iterdir())
+
+
+def restore_outputs_snapshot(
+    zip_path,
+    dest=".",
+    required_dirs=("outputs/phase1", "outputs/phase2", "outputs/phase3"),
+) -> bool:
+    """
+    Extract a saved ``outputs/`` snapshot zip when the local outputs are missing.
+
+    Called by the notebook when ``RERUN_TRAINING = False``.  Existing local
+    outputs are never overwritten; only missing ``outputs/<name>/`` folders
+    found in the zip are extracted.  Returns ``True`` if anything was restored.
+    """
+    dest = Path(dest)
+    required = tuple(str(r).replace("\\", "/") for r in required_dirs)
+    missing = [r for r in required if not _dir_has_files(dest / r)]
+    zp = Path(zip_path)
+    if not zp.exists():
+        if not missing:
+            print("Saved outputs snapshot already present - using local outputs.")
+            return False
+        raise FileNotFoundError(
+            "RERUN_TRAINING = False, but saved outputs are missing ("
+            + ", ".join(missing)
+            + f") and no snapshot zip was found at {zp}.  Upload phase_outputs.zip "
+            "there (or edit SNAPSHOT_ZIP), or set RERUN_TRAINING = True to train."
+        )
+
+    with zipfile.ZipFile(zp) as zf:
+        names = [n.replace("\\", "/") for n in zf.namelist()]
+        top_dirs = sorted({
+            "/".join(n.split("/")[:2])
+            for n in names
+            if n.startswith("outputs/") and len(n.split("/")) >= 3
+        })
+        # Extract any snapshot folder missing locally (also phase3_extended
+        # when the zip contains it), never overwriting folders already present.
+        to_extract = [d for d in top_dirs if not _dir_has_files(dest / d)]
+        if not to_extract:
+            still_missing = [r for r in required if not _dir_has_files(dest / r)]
+            if still_missing:
+                raise ValueError(
+                    f"{zp} does not contain the missing outputs folders: "
+                    + ", ".join(still_missing)
+                )
+            print("Saved outputs snapshot already present - using local outputs.")
+            return False
+        members = [
+            n for n in zf.namelist()
+            if any(n.replace("\\", "/") == d
+                   or n.replace("\\", "/").startswith(d + "/")
+                   for d in to_extract)
+        ]
+        for member in members:
+            zf.extract(member, dest)
+
+    still_missing = [r for r in required if not _dir_has_files(dest / r)]
+    if still_missing:
+        raise ValueError(
+            f"{zp} did not provide the required outputs folders: "
+            + ", ".join(still_missing)
+        )
+    print(f"Restored saved snapshot from {zp} -> {dest} ({', '.join(to_extract)})")
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Generic loaders
+# ---------------------------------------------------------------------------
+def _require_dir(out_dir, default_dir, phase_name) -> Path:
+    out = Path(default_dir if out_dir is None else out_dir)
+    if not _dir_has_files(out):
+        raise FileNotFoundError(
+            f"No saved {phase_name} outputs found in {out}.  Put the outputs "
+            "snapshot there (or upload phase_outputs.zip) or set "
+            "RERUN_TRAINING = True to train."
+        )
+    return out
+
+
+def _require_file(path: Path) -> Path:
+    if not path.exists():
+        raise FileNotFoundError(f"Missing snapshot file: {path}")
+    return path
+
+
+def _read_json(path: Path) -> dict:
+    return json.loads(_require_file(path).read_text(encoding="utf-8"))
+
+
+def _read_csv(path: Path) -> pd.DataFrame:
+    return pd.read_csv(_require_file(path))
+
+
+def _load_image(path: Path) -> Image.Image:
+    _require_file(path)
+    with Image.open(path) as im:
+        return im.copy()
+
+
+def _load_images(out: Path, pattern: str) -> list[Image.Image]:
+    paths = sorted(out.glob(pattern))
+    if not paths:
+        raise FileNotFoundError(f"Missing snapshot figures: {out / pattern}")
+    return [_load_image(p) for p in paths]
+
+
+def _load_split_csv(out: Path, prefix: str) -> dict:
+    """Rebuild a split dict from the ``<prefix>_{train,val,test}.csv`` files."""
+    frames = {s: _read_csv(out / f"{prefix}_{s}.csv")
+              for s in ("train", "val", "test")}
+    classes = sorted(pd.concat(frames.values())["class"].unique().tolist())
+    class_to_idx = {c: i for i, c in enumerate(classes)}
+    idx_to_class = {i: c for c, i in class_to_idx.items()}
+    return {
+        "classes": classes,
+        "class_to_idx": class_to_idx,
+        "idx_to_class": idx_to_class,
+        **{
+            key: [class_to_idx[c] for c in frames[s]["class"]]
+            for s in ("train", "val", "test")
+            for key in (f"y_{s}",)
+        },
+        **{
+            key: frames[s]["path"].astype(str).tolist()
+            for s in ("train", "val", "test")
+            for key in (f"X_{s}",)
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase loaders
+# ---------------------------------------------------------------------------
+def load_phase1_outputs(out_dir=None) -> dict:
+    """Load saved Phase 1 tables, splits and figures without recomputing them."""
+    out = _require_dir(out_dir, config.OUTPUT_DIR, "Phase 1")
+    pf_counts = _read_csv(out / "01_public_figures_counts.csv").drop(
+        columns=["Unnamed: 0"], errors="ignore")
+    cf_counts = _read_csv(out / "02_celebrity_faces_counts.csv").drop(
+        columns=["Unnamed: 0"], errors="ignore")
+    pf_summary = pd.read_csv(
+        _require_file(out / "03_public_figures_split_summary.csv"), index_col=0)
+    cf_summary = pd.read_csv(
+        _require_file(out / "04_celebrity_faces_split_summary.csv"), index_col=0)
+    overall = _read_csv(out / "05_overall_summary.csv")
+
+    figures = {
+        "pf_counts": _load_image(out / "pf_counts.png"),
+        "pf_samples": _load_images(out, "pf_samples*.png"),
+        "cf_samples": _load_images(out, "cf_samples*.png"),
+    }
+    return {
+        "pf_counts": pf_counts,
+        "cf_counts": cf_counts,
+        "pf_summary": pf_summary,
+        "cf_summary": cf_summary,
+        "overall": overall,
+        "pf_split": _load_split_csv(out, "public_figures"),
+        "cf_split": _load_split_csv(out, "celebrity_faces"),
+        "figures": figures,
+        "output_dir": str(out),
+        "loaded_from_snapshot": True,
+    }
+
+
+def load_phase2_outputs(out_dir=None) -> dict:
+    """Load saved Phase 2 (baseline CNN) results without retraining."""
+    out = _require_dir(out_dir, config.PHASE2_OUTPUT_DIR, "Phase 2")
+    info = _read_json(out / "run_info.json")
+    history = _read_csv(out / "training_history.csv")
+    metrics = _read_csv(out / "metrics.csv")
+    per_class = _read_csv(out / "per_class_metrics.csv")
+    top_confusions = _read_csv(out / "top_confusions.csv")
+
+    figures = {
+        "training_curves": _load_image(out / "training_curves.png"),
+        "confusion_matrix": _load_image(out / "confusion_matrix.png"),
+        "roc_curves": _load_image(out / "roc_curves.png"),
+        "sample_predictions": _load_image(out / "sample_predictions.png"),
+    }
+    misclassified = out / "misclassified.png"
+    if misclassified.exists():
+        figures["misclassified"] = _load_image(misclassified)
+
+    summary_text = "\n".join([
+        "Phase 2 - Baseline CNN summary (loaded from saved snapshot)",
+        f"Model                  : {info.get('model', 'BaselineCNN')}",
+        f"Trainable parameters   : {info.get('trainable_params', 0):,}",
+        f"Epochs completed       : {info.get('epochs_completed')} "
+        f"(requested {info.get('epochs_requested')})",
+        f"Best epoch             : {info.get('best_epoch')} | "
+        f"val loss {info.get('best_val_loss', float('nan')):.4f} | "
+        f"val acc {info.get('best_val_acc', float('nan')) * 100:.2f}%",
+        f"Test loss              : {info.get('test_loss', float('nan')):.4f}",
+        f"Test accuracy          : {info.get('test_acc', float('nan')) * 100:.2f}%",
+        f"Outputs                : {out}",
+    ])
+    return {
+        "history": history,
+        "metrics": metrics,
+        "per_class": per_class,
+        "top_confusions": top_confusions,
+        "figures": figures,
+        "run_info": info,
+        "summary_text": summary_text,
+        "output_dir": str(out),
+        "loaded_from_snapshot": True,
+    }
+
+
+def _build_saved_comparison(out: Path, info: dict, best_row: dict,
+                            metrics: pd.DataFrame, run_label: str,
+                            best_name: str) -> pd.DataFrame:
+    """Rebuild the comparison table from saved outputs (fallback: saved CSV)."""
+    try:
+        from .phase3 import build_comparison, load_phase2_reference, load_phase3_reference
+
+        phase2_ref = load_phase2_reference()
+        if phase2_ref is None:
+            raise FileNotFoundError("Phase 2 reference outputs not found")
+        metrics_values = {
+            str(k): float(v)
+            for k, v in zip(metrics["Metric"], metrics["Value"])
+        }
+        phase3_ref = None
+        if (run_label != "Phase 3"
+                and out.resolve() != Path(config.PHASE3_OUTPUT_DIR).resolve()):
+            phase3_ref = load_phase3_reference(config.PHASE3_OUTPUT_DIR)
+        row = dict(best_row)
+        row.setdefault("trainable_params", info.get("trainable_params"))
+        row.setdefault(
+            "total_time_sec",
+            info.get("best_experiment_train_time_sec", row.get("total_time_sec")),
+        )
+        return build_comparison(
+            phase2_ref, row, metrics_values, best_name,
+            phase3_ref=phase3_ref, run_label=run_label,
+        )
+    except Exception:
+        comparison_path = out / "comparison_with_phase2.csv"
+        if comparison_path.exists():
+            return pd.read_csv(comparison_path)
+        return pd.DataFrame()
+
+
+def load_phase3_outputs(out_dir=None) -> dict:
+    """Load saved Phase 3 / Phase 3 extended results without retraining."""
+    out = _require_dir(out_dir, config.PHASE3_OUTPUT_DIR, "Phase 3")
+    info = _read_json(out / "run_info.json")
+    summary = _read_csv(out / "experiments_summary.csv")
+    history = _read_csv(out / "training_history.csv")
+    metrics = _read_csv(out / "metrics.csv")
+    per_class = _read_csv(out / "per_class_metrics.csv")
+    top_confusions = _read_csv(out / "top_confusions.csv")
+
+    figures = {
+        "experiments_summary": _load_image(out / "experiments_summary.png"),
+        "training_curves": _load_image(out / "training_curves.png"),
+        "confusion_matrix": _load_image(out / "confusion_matrix.png"),
+        "roc_curves": _load_image(out / "roc_curves.png"),
+        "sample_predictions": _load_image(out / "sample_predictions.png"),
+    }
+    misclassified = out / "misclassified.png"
+    if misclassified.exists():
+        figures["misclassified"] = _load_image(misclassified)
+
+    run_label = str(info.get("run_label", "Phase 3"))
+    best_name = info.get("best_experiment")
+    if best_name is None and (out / "best_experiment.json").exists():
+        best_name = json.loads(
+            (out / "best_experiment.json").read_text(encoding="utf-8")
+        ).get("best_experiment")
+    best_row = {}
+    if best_name is not None and "name" in summary.columns:
+        match = summary[summary["name"] == best_name]
+        if len(match):
+            best_row = match.iloc[0].to_dict()
+    if not best_row:
+        best_row = {
+            "name": best_name,
+            "best_epoch": info.get("best_epoch"),
+            "best_val_acc": info.get("best_val_acc"),
+            "best_val_loss": info.get("best_val_loss"),
+            "test_loss": info.get("test_loss"),
+            "test_acc": info.get("test_acc"),
+        }
+
+    comparison = _build_saved_comparison(
+        out, info, best_row, metrics, run_label, str(best_name))
+    summary_text = "\n".join([
+        f"{run_label} - Improved CNN summary (loaded from saved snapshot)",
+        f"Best experiment        : {info.get('best_experiment')}",
+        f"Best config            : {json.dumps(info.get('best_config', {}))}",
+        f"Trainable parameters   : {info.get('trainable_params', 0):,}",
+        f"Best epoch             : {info.get('best_epoch')} | "
+        f"val loss {info.get('best_val_loss', float('nan')):.4f} | "
+        f"val acc {info.get('best_val_acc', float('nan')) * 100:.2f}%",
+        f"Test loss              : {info.get('test_loss', float('nan')):.4f}",
+        f"Test accuracy          : {info.get('test_acc', float('nan')) * 100:.2f}%",
+        f"Outputs                : {out}",
+    ])
+    return {
+        "summary": summary,
+        "best_experiment": best_row,
+        "best_config": info.get("best_config"),
+        "history": history,
+        "metrics": metrics,
+        "per_class": per_class,
+        "top_confusions": top_confusions,
+        "figures": figures,
+        "comparison": comparison,
+        "run_info": info,
+        "summary_text": summary_text,
+        "output_dir": str(out),
+        "loaded_from_snapshot": True,
+    }
+
+
+def find_extended_output_dir(preferred=None) -> Path:
+    """Locate the saved extended Phase 3 snapshot (Drive or local fallback)."""
+    candidates = []
+    for value in (preferred, config.PHASE3_EXTENDED_OUTPUT_DIR,
+                  config.PHASE3_OUTPUT_DIR):
+        if value is None:
+            continue
+        path = Path(value)
+        if path not in candidates:
+            candidates.append(path)
+    for path in candidates:
+        info_path = path / "run_info.json"
+        if not (info_path.exists()
+                and (path / "experiments_summary.csv").exists()
+                and (path / "metrics.csv").exists()):
+            continue
+        try:
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if "extended" in str(info.get("run_label", "")).lower():
+            return path
+    raise FileNotFoundError(
+        "No saved Phase 3 extended snapshot found.  Looked in: "
+        + ", ".join(str(p) for p in candidates)
+        + ".  Put the final extended outputs there (e.g. on Google Drive under "
+        "MyDrive/Colab Notebooks/CI_CNN/outputs/phase3_extended), restore a "
+        "phase_outputs.zip that contains them, or set RERUN_TRAINING = True to train."
+    )

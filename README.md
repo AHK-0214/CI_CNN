@@ -16,6 +16,7 @@ src/
   data.py      # dataset exploration, train/val/test splitting, DataLoader + augmentation transforms
   model.py     # BaselineCNN (Phase 2) + ImprovedCNN (Phase 3) — from-scratch CNNs, < 1M params
   engine.py    # shared training loop, resume/checkpoint logic, metrics, test evaluation & artifacts
+  artifacts.py # restore saved outputs snapshot + load saved results without retraining
   viz.py       # plots: sample grids, count charts, training curves, tuning chart, CM, ROC, predictions
   phase1.py    # Phase 1 — dataset exploration & preparation
   phase2.py    # Phase 2 — baseline CNN: training, test evaluation & analysis outputs
@@ -86,6 +87,19 @@ evaluated on the test set (metrics, confusion matrix, ROC, predictions stored in
 Or on Colab: open `notebooks/project_colab.ipynb` for Phases 1–3 (including the extended
 Phase 3 stage); it clones the repo, installs the requirements, prepares the data and runs the
 pipelines.
+
+### Saved snapshot switch (`RERUN_TRAINING`)
+
+The main notebook has a single switch in section 3, `RERUN_TRAINING = False` by default.  With
+`False` the notebook **does not train anything**: it restores the saved snapshot (extracting
+`phase_outputs.zip` from `MyDrive/Colab Notebooks/CI_CNN/` when local `outputs/` folders are
+missing) and loads the Phase 1–3 / extended tables, metrics, histories and figures from disk via
+`src/artifacts.py` — so re-running the notebook after the final network is trained just displays
+the results.  The final extended snapshot is read from
+`MyDrive/Colab Notebooks/CI_CNN/outputs/phase3_extended/` (with local
+`outputs/phase3_extended/` / `outputs/phase3/` fallbacks).  Set `RERUN_TRAINING = True` only to
+run the training pipeline again; checkpoints are then resumed unless
+`RESUME_FROM_CHECKPOINTS = False` (retrain from scratch).
 
 ## Phase 2 baseline at a glance
 
