@@ -21,11 +21,10 @@ src/
   phase2.py    # Phase 2 — baseline CNN: training, test evaluation & analysis outputs
   phase3.py    # Phase 3 — improved CNN, hyperparameter tuning grid, comparison with Phase 2
 notebooks/
-  project_colab.ipynb        # clones the repo and runs Phases 1-3 on Colab (6 experiments × 15 epochs)
-  phase3_extended.ipynb      # runs only the 5 still-improving Phase 3 experiments (per-experiment epochs)
+  project_colab.ipynb        # clones the repo and runs Phases 1-3 on Colab (screening grid + extended Phase 3 stage)
 data/          # datasets (not in git - ~366 MB)
 docs/          # assignment PDF and reports
-outputs/       # each phase's output (not in git): outputs/phase1, phase2, phase3, phase3_extended
+outputs/       # each phase's output (not in git): outputs/phase1, phase2, phase3 (+ phase3_extended for the extended stage)
 ```
 
 ## Datasets
@@ -84,9 +83,9 @@ evaluated on the test set (metrics, confusion matrix, ROC, predictions stored in
 `experiments/<name>/`) and the shared `experiments_summary.csv`, `experiments_summary.png` and
 `progress.md` are updated, so an interrupted run keeps all completed experiments.
 
-Or on Colab: open `notebooks/project_colab.ipynb` for Phases 1–3 and
-`notebooks/phase3_extended.ipynb` for the extended Phase 3 run; both clone the repo, install
-the requirements, prepare the data and run the pipelines.
+Or on Colab: open `notebooks/project_colab.ipynb` for Phases 1–3 (including the extended
+Phase 3 stage); it clones the repo, installs the requirements, prepares the data and runs the
+pipelines.
 
 ## Phase 2 baseline at a glance
 
@@ -113,33 +112,40 @@ the requirements, prepare the data and run the pipelines.
 
 ### Phase 3 extended run (longer training for the still-improving experiments)
 
-The 15-epoch results showed that `E2_no_dropout` converged at epoch 13 (best val acc 96.11%,
-then declined to 92.60% at epoch 15), while the other five experiments had their best epoch at
-epoch 15 with validation accuracy still rising and validation loss still falling.  The latest
-Colab extended outputs completed **E1 to 60 epochs** (best val acc 95.83% at epoch 59, test
-acc 92.77%, val loss still falling) and **E3 to 34 epochs** (val acc 78.94% at epoch 34, still
-rising fast and needing about 1.75× E1's epochs per accuracy level).  Each experiment now gets
-its own epoch budget from those outputs:
+The 15-epoch screening grid showed that `E2_no_dropout` converged at epoch 13 (best val acc
+96.11%, then declined to 92.60% at epoch 15), while the other five experiments were still
+improving at epoch 15.  The extended stage therefore trains only those five from their
+screening checkpoints with a per-experiment epoch budget (`config.PHASE3_EXTENDED_EPOCHS`:
+E1 70, E3 80, E4 80, E5 60, E6 60 — 350 epochs in total, 275 after the 15-epoch checkpoints);
+`E2_no_dropout` is not retrained.  The run is complete (5/5 experiments):
 
-| Experiment | 15-epoch best | Latest extended output | Epochs vs E1 | Old → new budget |
-|---|---|---|---|---|
-| `E1_bn_drop0.3_aug_adam_1e-3` | 71.69% (ep 15) | 95.83% val at ep 59, test 92.77% (60 ep done) | 1.00× | 60 → 70 |
-| `E3_adam_lr3e-4` | 43.89% (ep 15) | 78.94% val at ep 34, still rising (34 ep done) | ~1.75× | 80 → 80 |
-| `E4_sgd_lr1e-2` | 31.29% (ep 15) | not extended yet | ~1.95× | 90 → 80 |
-| `E5_batch64` | 64.23% (ep 15) | not extended yet | ~1.10× | 65 → 60 |
-| `E6_no_augmentation` | 73.97% (ep 15) | not extended yet | ~0.95× | 55 → 60 |
+| Experiment | Budget | Best epoch | Best val acc | Best val loss | Test acc | Test loss |
+|---|---|---|---|---|---|---|
+| `E1_bn_drop0.3_aug_adam_1e-3` | 70 | 70 | 96.49% | 0.1472 | **93.48%** | 0.2603 |
+| `E3_adam_lr3e-4` | 80 | 79 | 94.97% | 0.1992 | 91.68% | 0.3144 |
+| `E4_sgd_lr1e-2` | 80 | 78 | 94.80% | 0.2064 | 92.03% | 0.3024 |
+| `E5_batch64` | 60 | 58 | 95.77% | 0.1483 | 92.18% | 0.2823 |
+| `E6_no_augmentation` | 60 | 60 | **98.66%** | **0.0672** | 93.20% | 0.2726 |
+
+`E6_no_augmentation` wins by validation accuracy (98.66%, val loss 0.0672; test acc 93.20%,
+test loss 0.2726, macro F1 93.21%, macro AUC 0.9987, top-5 97.85%), improving test accuracy by
++8.50 pp over the Phase 2 baseline (84.70%) and +2.88 pp over the 15-epoch screening winner
+`E2_no_dropout` (90.33%).  `E1` has the highest test accuracy (93.48%) but a lower validation
+accuracy (96.49%), and model selection uses validation only.
 
 `PHASE3_EXTENDED_EXPERIMENTS` contains exactly these five (same configurations as Phase 3,
-plus an `"epochs"` key each) and `PHASE3_EXTENDED_EPOCHS` maps each experiment to its target
-epochs (70/80/80/60/60, 350 total — the same total as before, reallocating 10 epochs to E1 and
-trimming E4/E5/E6; 275 more when starting from the 15-epoch checkpoints, or 256 more from the
-latest extended state where E1 is at epoch 60 and E3 at epoch 34); pass
-`epochs=...` to `run_phase3` / `--epochs` on the CLI to override all budgets.  Run it via
-`notebooks/phase3_extended.ipynb` (Colab) or
+plus an `"epochs"` key each); pass `epochs=...` to `run_phase3` / `--epochs` on the CLI to
+override all budgets.  The extended stage is part of `notebooks/project_colab.ipynb` (Phase 3B,
+after the Phase 3A screening grid) and can also be run from the CLI with
 `python -m src.phase3 --extended`; it reuses `run_phase3` with
-`output_dir="outputs/phase3_extended"` and `resume_from="outputs/phase3"`.  In the notebook
-the output directory is on Google Drive by default (`PERSIST_TO_DRIVE = True`), so every
-completed experiment / epoch survives Colab timeouts and the next session resumes from there.
+`output_dir="outputs/phase3_extended"` and `resume_from="outputs/phase3"`.  In the notebook the
+output directory is on Google Drive by default (`PERSIST_TO_DRIVE = True`), so every completed
+experiment / epoch survives Colab timeouts and the next session resumes from there.  Results
+are written incrementally: after every epoch the checkpoint is saved; after every finished
+experiment its best checkpoint is evaluated on the test set (metrics, confusion matrix, ROC,
+predictions stored in `experiments/<name>/`) and the shared `experiments_summary.csv`,
+`experiments_summary.png` and `progress.md` are updated.  The final comparison table has three
+rows (Phase 2 baseline, 15-epoch Phase 3 screening run, extended run).
 
 ## Phases
 

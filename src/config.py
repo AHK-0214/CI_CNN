@@ -79,23 +79,19 @@ PHASE3_EXPERIMENTS = [
 # In the 15-epoch tuning run, E2 (no dropout) converged around epoch 13 (best
 # val acc 96.11% at epoch 13, then fell to 92.60% at epoch 15), while the other
 # five experiments had their best epoch at epoch 15 with validation accuracy
-# still rising and validation loss still falling.  The latest Colab extended
-# outputs showed:
-#   - E1 at 60 epochs: best val acc 95.83% at epoch 59 (test acc 92.77%),
-#     val loss still falling (0.2359 at epoch 49 -> 0.1791 at epoch 59) and
-#     train acc only 82% (strong augmentation + dropout) -> still improving.
-#   - E3 at 34 epochs: best val acc 78.94% at epoch 34, val loss 0.7772 and
-#     falling fast (~+1.5%/epoch); at lr 3e-4 it needs ~1.75x as many epochs
-#     as E1 to reach the same accuracy.
-# Comparing each experiment's validation-accuracy milestones with E1 gives the
-# epoch ratios below.  The budgets keep the same 350-epoch total while giving
-# E1 10 more epochs and trimming the slowest experiments (checkpoints from the
-# 15-epoch and earlier extended runs resume seamlessly, same configs):
+# still rising and validation loss still falling.
+# The budgets were calibrated from early extended checkpoints: E1 at 60 epochs
+# reached 95.83% val (val loss still falling, train acc ~82% because of strong
+# augmentation + dropout) and E3 at 34 epochs reached 78.94% while rising
+# (~1.5%/epoch, ~1.75x as many epochs as E1 per accuracy level).  Keeping the
+# same 350-epoch total gives E1 10 more epochs and trims the slowest experiments:
 #   E1: 70  (60 -> 70: best at epoch 59, val loss still falling, +10 epochs)
 #   E3: 80  (kept: ~1.75x E1; 80 ~ E1 ep 46 ~93.5%, still shows the low-lr gap)
 #   E4: 80  (90 -> 80: ~1.95x E1; 80 ~ E1 ep 41, capped for runtime)
 #   E5: 60  (65 -> 60: ~1.10x E1)
 #   E6: 60  (55 -> 60: ~0.95x E1; also enough to reveal any overfitting)
+# The completed run (5/5) gave E6_no_augmentation the best validation accuracy
+# (98.66%, test 93.20%); E1 had the highest test accuracy (93.48%).
 PHASE3_EXTENDED_OUTPUT_DIR = "outputs/phase3_extended"
 PHASE3_EXTENDED_EPOCHS = {
     "E1_bn_drop0.3_aug_adam_1e-3": 70,

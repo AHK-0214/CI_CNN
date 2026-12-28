@@ -48,19 +48,18 @@ Run as a script::
 
     python -m src.phase3
 
-Extended run (``python -m src.phase3 --extended`` or
-``notebooks/phase3_extended.ipynb``): in the 15-epoch grid, ``E2_no_dropout``
+Extended run (``python -m src.phase3 --extended`` or the Phase 3B cells of
+``notebooks/project_colab.ipynb``): in the 15-epoch grid, ``E2_no_dropout``
 converged at epoch 13 (best val acc 96.11%, then declined), while the other
-five experiments were still improving at epoch 15 (their best epoch was 15).
-The latest Colab extended outputs showed E1 still improving at 60 epochs (best
-val acc 95.83% at epoch 59, test acc 92.77%, val loss still falling) and E3
-still rising at epoch 34 (78.94%, ~1.75x slower than E1 per epoch), so each
-experiment gets its own epoch budget in ``config.PHASE3_EXTENDED_EPOCHS``
-(E1 70, E3 80, E4 80, E5 60, E6 60).  The extended run trains only those
-five (``config.PHASE3_EXTENDED_EXPERIMENTS``), writes to
+five experiments were still improving at epoch 15.  Each experiment gets its
+own epoch budget in ``config.PHASE3_EXTENDED_EPOCHS`` (E1 70, E3 80, E4 80,
+E5 60, E6 60).  The extended run trains only those five
+(``config.PHASE3_EXTENDED_EXPERIMENTS``), writes to
 ``outputs/phase3_extended/`` and -- when previous checkpoints from
 ``outputs/phase3/`` (or an earlier extended run) are present -- resumes each
-experiment from its last saved epoch instead of restarting.
+experiment from its last saved epoch instead of restarting.  In the completed
+run ``E6_no_augmentation`` had the best validation accuracy (98.66%, test
+93.20%); ``E1`` had the highest test accuracy (93.48%).
 
 Results are also written incrementally: after every epoch the checkpoint is
 saved, and after every finished experiment its best checkpoint is evaluated on
