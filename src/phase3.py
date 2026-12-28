@@ -10,19 +10,26 @@ What this phase does (matching the assignment):
   - **data augmentation** for training only (horizontal flip, ±8° rotation,
     mild colour jitter) -- validation/test transforms stay unchanged;
   - **weight decay** in the optimizer.
-* Runs a **hyperparameter-tuning comparison** of five improved configurations
-  (``config.PHASE3_EXPERIMENTS`` / ``config.PHASE3_TUNING_EXPERIMENTS``), each
-  with its own epoch budget (``config.PHASE3_TUNING_EPOCHS``: E1 70, E3 80,
-  E4 80, E5 60, E6 60; 350 epochs total).  Optimizer, learning rate, batch
-  size, dropout rate, weight decay and augmentation are varied one factor at a
-  time around a reference improved configuration.  Every experiment is trained
-  on the Public Figures train split and evaluated on the validation split after
-  every epoch; results are collected in ``experiments_summary.csv`` and the
-  best validation accuracy wins (ties broken by lower validation loss).
-* Evaluates the **best experiment's best checkpoint** on the untouched test set
-  with the same metrics as Phase 2 (Accuracy, Precision, Recall, F1, AUC,
-  confusion matrix, ROC curves, sample predictions) and produces a direct
-  comparison table against the Phase 2 baseline when its outputs are available.
+* Runs a **hyperparameter-tuning comparison** of six improved configurations
+  (``config.PHASE3_EXPERIMENTS`` / ``config.PHASE3_TUNING_EXPERIMENTS``):
+  reference ``E1`` plus one-factor variations of dropout (``E2``: no dropout),
+  learning rate (``E3``: 3e-4), optimizer (``E4``: SGD + momentum), batch size
+  (``E5``: 64) and augmentation (``E6``: no augmentation).
+* Uses a **unified early-stopping training policy** instead of hand-picked
+  per-experiment epoch counts: every experiment trains for up to
+  ``config.PHASE3_MAX_EPOCHS`` (100) epochs and stops early when the monitored
+  validation accuracy does not improve by at least ``min_delta`` (0.001) for
+  ``patience`` (10) consecutive epochs -- the standard early-stopping criterion
+  (Prechelt 1998; Keras ``EarlyStopping`` / PyTorch Lightning
+  ``EarlyStopping``).  The best validation checkpoint (highest val accuracy,
+  ties broken by lower val loss) is restored.  ``E2_no_dropout`` is the saved
+  15-epoch pilot run (peaked at epoch 13, val 96.11%, then degraded), kept with
+  its original 15 epochs and not retrained.
+* Gets re-evaluated with the **best experiment's best checkpoint** on the
+  untouched test set with the same metrics as Phase 2 (Accuracy, Precision,
+  Recall, F1, AUC, confusion matrix, ROC curves, sample predictions) and produces
+  a direct comparison table against the Phase 2 baseline when its outputs are
+  available.
 
 All training/evaluation/plotting logic is reused from :mod:`src.engine`,
 :mod:`src.model`, :mod:`src.data` and :mod:`src.viz`.
@@ -50,19 +57,20 @@ Run as a script::
 
     python -m src.phase3
 
-The single tuning stage trains the five configurations with their per-experiment
-budgets (``config.PHASE3_TUNING_EPOCHS``).  In the completed run
-``E6_no_augmentation`` had the best validation accuracy (98.66%, test 93.20%);
-``E1`` had the highest test accuracy (93.48%).  ``--extended`` is kept as an
-alias that writes outputs to ``outputs/phase3_extended/`` (the same five
-experiments and budgets).
+By default the six configurations train with the unified early-stopping policy
+(max 100 epochs, monitor ``val_acc``, ``min_delta`` 0.001, ``patience`` 10;
+E2's 15-epoch pilot cap is kept).  In the saved final snapshot the six runs are
+``E1`` 70 / ``E2`` 15 / ``E3`` 80 / ``E4`` 80 / ``E5`` 60 / ``E6`` 60 epochs;
+``E6_no_augmentation`` has the best validation accuracy (98.66%, test 93.20%)
+and ``E1`` has the highest test accuracy (93.48%).  ``--extended`` is kept as
+an alias that writes outputs to ``outputs/phase3_extended/``.
 
 Results are also written incrementally: after every epoch the checkpoint is
 saved, and after every finished experiment its best checkpoint is evaluated on
 the test set (artifacts inside ``experiments/<name>/``) and the shared
 ``experiments_summary.csv`` / ``experiments_summary.png`` / ``progress.md``
 are updated, so an interrupted run (e.g. Colab GPU limit) keeps all completed
-experiments.
+experiments and resuming skips already-finished runs.
 """
 from __future__ import annotations
 
@@ -135,6 +143,9 @@ def _summary_row(exp: dict, exp_name: str, fit: dict, history: pd.DataFrame,
         "methods": describe_methods(exp),
         "trainable_params": int(n_params),
         "epochs_completed": int(fit["epochs_completed"]),
+        "epochs_target": int(fit.get("max_epochs", fit["epochs_completed"])),
+        "stopped_early": bool(fit.get("stopped_early", False)),
+        "stopped_epoch": fit.get("stopped_epoch"),
         "best_epoch": best_epoch,
         "best_val_acc": float(fit["best_val_acc"]),
         "best_val_loss": float(fit["best_val_loss"]),
@@ -153,8 +164,8 @@ def _summary_row(exp: dict, exp_name: str, fit: dict, history: pd.DataFrame,
 def _seed_experiment_checkpoints(src_dir, dst_dir) -> int:
     """
     Copy previous checkpoints from *src_dir* into *dst_dir* when *dst_dir* has
-    none yet.  This lets a Phase 3 extended run resume an experiment from the
-    epoch where the 15-epoch run stopped instead of training it from scratch.
+    none yet.  This lets a Phase 3 run resume an experiment from the epoch where
+    an earlier run stopped instead of training it from scratch.
     Returns the number of files copied.
     """
     src_dir, dst_dir = Path(src_dir), Path(dst_dir)
@@ -175,8 +186,12 @@ def _seed_experiment_checkpoints(src_dir, dst_dir) -> int:
 def run_experiment(exp: dict, split: dict, device, epochs: int, *,
                    seed: int = config.SEED, num_workers: int = 0,
                    save_dir=None, resume: bool = True,
-                   log=print) -> dict:
-    """Train and validate one Phase 3 experiment (optionally resumable)."""
+                   early_stopping=None, log=print) -> dict:
+    """Train and validate one Phase 3 experiment (optionally resumable).
+
+    *epochs* is the maximum number of epochs; *early_stopping* is an optional
+    dict such as ``config.PHASE3_EARLY_STOPPING`` (``None`` disables it).
+    """
     exp = dict(exp)
     exp_name = str(exp["name"])
     model_type = str(exp.get("model", "improved")).lower()
@@ -228,7 +243,7 @@ def run_experiment(exp: dict, split: dict, device, epochs: int, *,
     fit = fit_model(
         model, train_loader, val_loader, criterion, optimizer, device, epochs,
         run_meta=run_meta, resume_keys=resume_keys, resume=resume,
-        save_dir=save_dir, log=log)
+        save_dir=save_dir, early_stopping=early_stopping, log=log)
     history = fit["history"]
     summary = _summary_row(exp, exp_name, fit, history, n_params, save_dir)
 
@@ -404,14 +419,16 @@ def _write_progress(out_dir, rows, run_label: str, total: int, finished: bool = 
             f"val acc {best['best_val_acc'] * 100:.2f}%, val loss {best['best_val_loss']:.4f}, "
             f"test acc {best_test * 100:.2f}%",
             "",
-            "| Experiment | Optimizer | LR | Batch | Dropout | Augment | Weight decay | Target epochs | Done | Best epoch | Best val acc | Best val loss | Test acc | Test loss |",
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+            "| Experiment | Optimizer | LR | Batch | Dropout | Augment | Weight decay | Max epochs | Stopped early | Done | Best epoch | Best val acc | Best val loss | Test acc | Test loss |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         ]
         for r in rows:
+            stopped = "yes" if r.get("stopped_early", False) else "no"
             lines.append(
                 f"| {r['name']} | {r['optimizer']} | {r['lr']:g} | {r['batch_size']} | "
                 f"{r['dropout']:g} | {r['augment']} | {r['weight_decay']:g} | "
-                f"{r.get('epochs_target', '')} | {r['epochs_completed']} | {r['best_epoch']} | "
+                f"{r.get('epochs_target', '')} | {stopped} | "
+                f"{r['epochs_completed']} | {r['best_epoch']} | "
                 f"{r['best_val_acc'] * 100:.2f}% | {r['best_val_loss']:.4f} | "
                 f"{r.get('test_acc', float('nan')) * 100:.2f}% | "
                 f"{r.get('test_loss', float('nan')):.4f} |")
@@ -431,22 +448,27 @@ def _write_progress(out_dir, rows, run_label: str, total: int, finished: bool = 
 # ---------------------------------------------------------------------------
 def run_phase3(epochs=None, experiments=None, device=None, resume=True,
                save_outputs=True, seed=None, num_workers=None, *,
-               output_dir=None, resume_from=None, run_label="Phase 3"):
+               output_dir=None, resume_from=None, run_label="Phase 3",
+               early_stopping=None):
     """
     Run the Phase 3 hyperparameter-tuning grid and evaluate the best improved
     CNN on the Public Figures test set.
 
-    Parameters default to :mod:`src.config` (``PHASE3_EPOCHS``,
-    ``PHASE3_TUNING_EXPERIMENTS``: the five tuning configurations with their
-    per-experiment epoch budgets).  Each experiment has its own checkpoint
-    under ``<output_dir>/experiments/<name>/`` and is resumed automatically
-    when ``resume=True`` and the configuration matches; pass ``resume=False``
-    to retrain every experiment from scratch.
+    Parameters default to :mod:`src.config` (``PHASE3_TUNING_EXPERIMENTS``: the
+    six tuning configurations; unified early stopping from
+    ``PHASE3_EARLY_STOPPING`` with maximum epochs ``PHASE3_MAX_EPOCHS`` = 100
+    per experiment, except the saved 15-epoch ``E2_no_dropout`` pilot).  Each
+    experiment has its own checkpoint under ``<output_dir>/experiments/<name>/``
+    and is resumed automatically when ``resume=True`` and the configuration
+    matches; already-completed / early-stopped runs are not retrained.  Pass
+    ``resume=False`` to retrain every experiment from scratch.
 
-    An experiment dict may carry its own ``"epochs"`` key (used by the tuning
-    experiment list to give each experiment its own budget); otherwise
-    ``epochs`` (default ``config.PHASE3_EPOCHS``) is used.  Passing ``epochs``
-    explicitly overrides the per-experiment budgets.
+    An experiment dict may carry its own ``"max_epochs"`` key (legacy key
+    ``"epochs"`` is also accepted); otherwise ``epochs`` (default
+    ``config.PHASE3_MAX_EPOCHS``) is used.  Passing ``epochs`` explicitly
+    overrides the per-experiment maximum epochs.  Pass ``early_stopping=False``
+    to disable early stopping, or a dict to override
+    ``config.PHASE3_EARLY_STOPPING``.
 
     After **every** experiment the best checkpoint is evaluated on the test set
     and written to that experiment's folder, plus the shared
@@ -460,6 +482,8 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
       checkpoints are copied in first when the destination has none, so a run
       can continue from a previous copy of the same experiment.
     * ``run_label`` -- label used in the comparison table / summary heading.
+    * ``early_stopping`` -- ``None`` uses ``config.PHASE3_EARLY_STOPPING``;
+      ``False`` disables early stopping; a dict overrides the criterion.
 
     Returns a dict with ``model`` (best experiment's best checkpoint),
     ``summary`` (experiments DataFrame), ``best_experiment``, ``best_config``,
@@ -469,7 +493,7 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     ``summary_text``.
     """
     explicit_epochs = epochs is not None
-    default_epochs = config.PHASE3_EPOCHS if epochs is None else int(epochs)
+    default_epochs = config.PHASE3_MAX_EPOCHS if epochs is None else int(epochs)
     experiments = [dict(e) for e in (
         config.PHASE3_TUNING_EXPERIMENTS if experiments is None else experiments)]
     if not experiments:
@@ -479,6 +503,13 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
         raise ValueError("Experiment names must be unique.")
     seed = config.SEED if seed is None else int(seed)
     num_workers = config.NUM_WORKERS if num_workers is None else int(num_workers)
+
+    if early_stopping is None:
+        global_early_stopping = dict(config.PHASE3_EARLY_STOPPING)
+    elif early_stopping is False:
+        global_early_stopping = None
+    else:
+        global_early_stopping = dict(early_stopping)
 
     if not Path(config.PUBLIC_FIGURES_DIR).is_dir():
         raise FileNotFoundError(
@@ -509,17 +540,29 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     for i, exp in enumerate(experiments, start=1):
         exp_name = str(exp["name"])
         exp_dir = (out_dir / "experiments" / exp_name) if save_outputs else None
-        exp_epochs = int(epochs) if explicit_epochs else int(exp.get("epochs", default_epochs))
+        if explicit_epochs:
+            exp_max_epochs = int(epochs)
+        else:
+            exp_max_epochs = int(exp.get("max_epochs", exp.get("epochs", default_epochs)))
+        exp_early_stopping = exp.get("early_stopping", global_early_stopping)
+        es_desc = ""
+        if exp_early_stopping:
+            es_desc = (
+                f", early stopping on {exp_early_stopping.get('monitor', 'val_acc')} "
+                f"(min_delta {float(exp_early_stopping.get('min_delta', 0.0)):g}, "
+                f"patience {int(exp_early_stopping.get('patience', 0))})")
         print(f"\n=== {run_label} experiment {i}/{len(experiments)}: {exp_name} "
-              f"({exp_epochs} epochs) ===")
+              f"({exp_max_epochs} max epochs{es_desc}) ===")
         if resume and save_outputs and resume_from is not None:
             _seed_experiment_checkpoints(
                 resume_from / "experiments" / exp_name, exp_dir)
         res = run_experiment(
-            exp, split, dev, exp_epochs, seed=seed, num_workers=num_workers,
-            save_dir=exp_dir, resume=resume)
+            exp, split, dev, exp_max_epochs, seed=seed, num_workers=num_workers,
+            save_dir=exp_dir, resume=resume,
+            early_stopping=exp_early_stopping)
         row = dict(res["summary"])
-        row["epochs_target"] = exp_epochs
+        row["epochs_target"] = exp_max_epochs
+        row["stopped_early"] = bool(res["fit"].get("stopped_early", False))
 
         # Evaluate this experiment's best checkpoint on the test set right away,
         # so each finished experiment has its complete result on disk even if a
@@ -543,11 +586,14 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
                 encoding="utf-8")
             _write_progress(out_dir, rows, run_label, total=len(experiments),
                             finished=False)
+        done_note = (f", early-stopped at epoch {row['stopped_epoch']}"
+                     if row["stopped_early"] and row.get("stopped_epoch") else "")
         print(f"-> {exp_name}: best val acc "
               f"{row['best_val_acc'] * 100:.2f}% "
               f"(epoch {row['best_epoch']}), "
               f"best val loss {row['best_val_loss']:.4f} | "
-              f"test acc {row['test_acc'] * 100:.2f}%")
+              f"test acc {row['test_acc'] * 100:.2f}% "
+              f"[{row['epochs_completed']}/{exp_max_epochs} epochs{done_note}]")
 
     summary_df = pd.DataFrame(rows)
     best_idx = _best_row_index(summary_df)
@@ -610,6 +656,8 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
         res["summary"]["total_time_sec"] for res in exp_results.values()))
     best_config_json = {str(k): _to_builtin(v) for k, v in best_cfg.items()}
     epochs_targets = {str(r["name"]): int(r["epochs_target"]) for r in rows}
+    epochs_completed = {str(r["name"]): int(r["epochs_completed"]) for r in rows}
+    stopped_map = {str(r["name"]): bool(r.get("stopped_early", False)) for r in rows}
     uniform_epochs = len(set(epochs_targets.values())) == 1
 
     run_info = {
@@ -623,6 +671,10 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
         "epochs_requested": (int(next(iter(epochs_targets.values())))
                              if uniform_epochs else epochs_targets),
         "experiment_epochs": epochs_targets,
+        "experiment_max_epochs": epochs_targets,
+        "experiment_epochs_completed": epochs_completed,
+        "experiments_stopped_early": stopped_map,
+        "early_stopping": global_early_stopping,
         "best_epoch": int(best_row["best_epoch"]),
         "best_val_acc": float(best_row["best_val_acc"]),
         "best_val_loss": float(best_row["best_val_loss"]),
@@ -642,12 +694,17 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     }
 
     if uniform_epochs:
-        exp_line = f"{len(experiments)} x {int(next(iter(epochs_targets.values())))} epochs"
+        exp_line = f"{len(experiments)} x {int(next(iter(epochs_targets.values())))} max epochs"
     else:
         budgets = ", ".join(f"{name.split('_')[0]}={ep}"
                             for name, ep in epochs_targets.items())
-        exp_line = (f"{len(experiments)} experiments, per-experiment epochs "
+        exp_line = (f"{len(experiments)} experiments, max epochs "
                     f"({budgets})")
+    if global_early_stopping:
+        exp_line += (
+            f" + early stopping on {global_early_stopping.get('monitor', 'val_acc')} "
+            f"(min_delta {float(global_early_stopping.get('min_delta', 0.0)):g}, "
+            f"patience {int(global_early_stopping.get('patience', 0))})")
 
     summary_text = "\n".join([
         f"{run_label} - Improved CNN summary",
@@ -726,20 +783,24 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Phase 3 - Improved CNN: hyperparameter tuning & test evaluation")
     parser.add_argument("--epochs", type=int, default=None,
-                        help="epochs for every experiment (default: each experiment's "
-                             "budget from config.PHASE3_TUNING_EPOCHS)")
+                        help="maximum epochs for every experiment (overrides per-experiment "
+                             "max_epochs; default: config.PHASE3_MAX_EPOCHS with early "
+                             "stopping from config.PHASE3_EARLY_STOPPING)")
     parser.add_argument("--device", type=str, default=None,
                         help="'auto', 'cpu', 'cuda' or 'cuda:0'")
+    parser.add_argument("--no-early-stopping", action="store_true",
+                        help="disable early stopping (train each experiment to its max epochs)")
     parser.add_argument("--no-resume", action="store_true",
                         help="retrain every experiment from scratch")
     parser.add_argument("--no-save", action="store_true",
                         help="do not write outputs")
     parser.add_argument("--extended", action="store_true",
-                        help="write the five Phase 3 tuning experiments to "
+                        help="write the Phase 3 tuning experiments to "
                              "outputs/phase3_extended instead of outputs/phase3 "
-                             "(same experiments and per-experiment budgets)")
+                             "(same six experiments and early-stopping policy)")
     args = parser.parse_args(argv)
 
+    es_arg = False if args.no_early_stopping else None
     if args.extended:
         res = run_phase3(
             epochs=args.epochs,
@@ -747,17 +808,20 @@ def main(argv=None):
             device=args.device,
             output_dir=config.PHASE3_EXTENDED_OUTPUT_DIR,
             run_label="Phase 3",
-            resume=not args.no_resume, save_outputs=not args.no_save)
+            resume=not args.no_resume, save_outputs=not args.no_save,
+            early_stopping=es_arg)
     else:
         res = run_phase3(epochs=args.epochs, device=args.device,
-                         resume=not args.no_resume, save_outputs=not args.no_save)
+                         resume=not args.no_resume, save_outputs=not args.no_save,
+                         early_stopping=es_arg)
 
     print()
     print(res["summary_text"])
     print()
     cols = ["name", "optimizer", "lr", "batch_size", "dropout",
-            "weight_decay", "augment", "best_epoch", "best_val_acc",
-            "best_val_loss"]
+            "weight_decay", "augment", "epochs_completed", "stopped_early",
+            "best_epoch", "best_val_acc", "best_val_loss"]
+    cols = [c for c in cols if c in res["summary"].columns]
     print(res["summary"][cols].to_string(index=False))
     print()
     print("Comparison with Phase 2 baseline:")

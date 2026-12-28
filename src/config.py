@@ -40,7 +40,6 @@ PHASE2_DEVICE       = "auto"       # "auto" -> CUDA when available, otherwise CP
 # ---- Phase 3: improved CNN + hyperparameter tuning ------------------------
 PHASE3_OUTPUT_DIR   = "outputs/phase3"
 PHASE3_MAX_PARAMS   = 1_000_000    # keep the improved model under the same limit
-PHASE3_EPOCHS       = 15           # per experiment (same budget as the Phase 2 baseline)
 PHASE3_SGD_MOMENTUM = 0.9
 PHASE3_DEVICE       = "auto"
 
@@ -76,30 +75,46 @@ PHASE3_EXPERIMENTS = [
      "weight_decay": 1e-4, "dropout": 0.3, "augment": False},
 ]
 
-# ---- Phase 3 tuning run: five configurations with per-experiment budgets --
-# Phase 3 uses a single hyperparameter-tuning stage: the five configurations
-# below are trained with their own epoch budgets (no short screening stage).
-# E2_no_dropout is excluded (it converged early in an earlier pilot).
-# Budgets: E1 70, E3 80, E4 80, E5 60, E6 60 (350 epochs total).
-# Completed run (5/5): E6_no_augmentation had the best validation accuracy
-# (98.66%, test 93.20%); E1 had the highest test accuracy (93.48%).
-PHASE3_EXTENDED_OUTPUT_DIR = "outputs/phase3_extended"
-PHASE3_TUNING_EPOCHS = {
-    "E1_bn_drop0.3_aug_adam_1e-3": 70,
-    "E3_adam_lr3e-4": 80,
-    "E4_sgd_lr1e-2": 80,
-    "E5_batch64": 60,
-    "E6_no_augmentation": 60,
+# ---- Phase 3 training policy: unified early stopping ----------------------
+# Instead of hand-picked per-experiment epoch counts, every experiment trains
+# up to the same maximum number of epochs (PHASE3_MAX_EPOCHS = 100) and stops
+# early when validation accuracy stops improving meaningfully.
+#
+# Standard early stopping (Prechelt 1998; Keras EarlyStopping / PyTorch
+# Lightning EarlyStopping): every epoch is validated, training stops after
+# "patience" consecutive epochs without an improvement of at least "min_delta"
+# on the monitored metric, and the best checkpoint is restored.
+#   monitor    = "val_acc" (maximise; ties for best checkpoint use val loss)
+#   min_delta  = 0.001  (improvement must be >= 0.1 percentage point)
+#   patience   = 10     (10 consecutive non-improving epochs)
+#
+# E2_no_dropout keeps the budget of its original 15-epoch pilot run: it peaked
+# at epoch 13 (val 96.11%) and then degraded by epoch 15 (92.60%), so it is
+# reused from the saved snapshot instead of being trained longer.
+PHASE3_MAX_EPOCHS = 100
+PHASE3_EPOCHS = PHASE3_MAX_EPOCHS  # backwards-compatible name (fallback max epochs)
+PHASE3_EARLY_STOPPING = {
+    "monitor": "val_acc",
+    "min_delta": 0.001,
+    "patience": 10,
 }
-PHASE3_TUNING_NAMES = list(PHASE3_TUNING_EPOCHS)
+PHASE3_EXPERIMENT_MAX_EPOCHS = {
+    "E2_no_dropout": 15,
+}
+
 PHASE3_TUNING_OUTPUT_DIR = "outputs/phase3_extended"
+PHASE3_EXTENDED_OUTPUT_DIR = PHASE3_TUNING_OUTPUT_DIR
 PHASE3_TUNING_EXPERIMENTS = [
-    {**e, "epochs": PHASE3_TUNING_EPOCHS[e["name"]]}
-    for e in PHASE3_EXPERIMENTS if e["name"] in PHASE3_TUNING_EPOCHS
+    {**e, "max_epochs": PHASE3_EXPERIMENT_MAX_EPOCHS.get(e["name"], PHASE3_MAX_EPOCHS)}
+    for e in PHASE3_EXPERIMENTS
 ]
+PHASE3_TUNING_NAMES = [e["name"] for e in PHASE3_TUNING_EXPERIMENTS]
+PHASE3_TUNING_EPOCHS = {
+    e["name"]: e["max_epochs"] for e in PHASE3_TUNING_EXPERIMENTS
+}
 
 # Backwards-compatible aliases (earlier versions called this the "extended"
 # Phase 3 stage; existing snapshots use the "Phase 3 extended" label).
 PHASE3_EXTENDED_EPOCHS = dict(PHASE3_TUNING_EPOCHS)
-PHASE3_EXTENDED_NAMES = list(PHASE3_EXTENDED_EPOCHS)
+PHASE3_EXTENDED_NAMES = list(PHASE3_TUNING_NAMES)
 PHASE3_EXTENDED_EXPERIMENTS = [dict(e) for e in PHASE3_TUNING_EXPERIMENTS]

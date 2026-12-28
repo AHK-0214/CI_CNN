@@ -242,14 +242,53 @@ def compute_metrics(y_true, y_pred, probs, class_names):
 
 
 # ---------------------------------------------------------------------------
-# Generic training loop with checkpointing / resume
+# Generic training loop with checkpointing / resume / early stopping
 # ---------------------------------------------------------------------------
+def _normalize_early_stopping(early_stopping):
+    """Validate/normalise an early-stopping config (or return ``None``)."""
+    if not early_stopping:
+        return None
+    monitor = str(early_stopping.get("monitor", "val_acc"))
+    if monitor not in ("val_acc", "val_loss", "train_acc", "train_loss"):
+        raise ValueError(f"Unknown early-stopping monitor {monitor!r}")
+    default_mode = "max" if monitor.endswith("acc") else "min"
+    mode = str(early_stopping.get("mode", default_mode)).lower()
+    if mode not in ("max", "min"):
+        raise ValueError(f"Unknown early-stopping mode {mode!r}")
+    patience = int(early_stopping.get("patience", 10))
+    if patience < 1:
+        raise ValueError("Early-stopping patience must be >= 1")
+    min_delta = float(early_stopping.get("min_delta", 0.0))
+    if min_delta < 0:
+        raise ValueError("Early-stopping min_delta must be >= 0")
+    return {"monitor": monitor, "mode": mode,
+            "min_delta": min_delta, "patience": patience}
+
+
+def _es_improved(value, best, mode, min_delta):
+    if best is None:
+        return True
+    if mode == "max":
+        return value > best + min_delta
+    return value < best - min_delta
+
+
 def fit_model(model, train_loader, val_loader, criterion, optimizer, device, epochs, *,
-              run_meta=None, resume_keys=(), resume=True, save_dir=None, log=print):
+              run_meta=None, resume_keys=(), resume=True, save_dir=None,
+              early_stopping=None, log=print):
     """
-    Train *model* for *epochs* epochs, evaluating on the validation split after
-    every epoch.  The best state is chosen by highest validation accuracy (ties
-    broken by lower validation loss) and restored into *model* before returning.
+    Train *model* for up to *epochs* epochs, evaluating on the validation split
+    after every epoch.  The best state is chosen by highest validation accuracy
+    (ties broken by lower validation loss) and restored into *model* before
+    returning.
+
+    Optional **early stopping** (standard Keras / PyTorch-Lightning style,
+    see Prechelt 1998): pass ``early_stopping={"monitor": "val_acc",
+    "min_delta": 0.001, "patience": 10}``.  Training stops early when the
+    monitored metric does not improve by at least *min_delta* for *patience*
+    consecutive epochs; the best checkpoint is still restored.  Early-stopped
+    runs are marked in the checkpoint so resuming with ``resume=True`` does not
+    retrain them.
 
     When *save_dir* is given, the following are written there:
       training_history.csv, best_model.pt, last_checkpoint.pt
@@ -257,7 +296,8 @@ def fit_model(model, train_loader, val_loader, criterion, optimizer, device, epo
     when ``resume=True``.
 
     Returns a dict with ``history`` (DataFrame), ``best_epoch``, ``best_val_acc``,
-    ``best_val_loss``, ``epochs_completed`` and ``epochs_this_run``.
+    ``best_val_loss``, ``epochs_completed``, ``epochs_this_run``,
+    ``max_epochs``, ``early_stopping``, ``stopped_early`` and ``stopped_epoch``.
     """
     run_meta = dict(run_meta or {})
     save_dir = Path(save_dir) if save_dir is not None else None
@@ -268,12 +308,20 @@ def fit_model(model, train_loader, val_loader, criterion, optimizer, device, epo
         best_ckpt_path = save_dir / "best_model.pt"
         last_ckpt_path = save_dir / "last_checkpoint.pt"
 
+    es = _normalize_early_stopping(early_stopping)
+
     history_cols = ["epoch", "train_loss", "train_acc", "val_loss", "val_acc",
                     "epoch_time_sec"]
     history_rows = []
     start_epoch = 1
     best_val_acc, best_val_loss, best_epoch = -1.0, float("inf"), 0
     best_state = None
+    es_best = None
+    es_wait = 0
+    stopped_early = False
+    stopped_epoch = None
+    saved_max_epochs = None
+    resume_finished = False
 
     if resume and last_ckpt_path is not None and last_ckpt_path.exists():
         try:
@@ -292,8 +340,33 @@ def fit_model(model, train_loader, val_loader, criterion, optimizer, device, epo
                 best_val_acc = float(ckpt["best_val_acc"])
                 best_val_loss = float(ckpt["best_val_loss"])
                 best_epoch = int(ckpt["best_epoch"])
+                saved_max_epochs = ckpt.get("max_epochs")
                 log(f"Resuming from {last_ckpt_path}: epoch {ckpt['epoch']} done, "
                     f"best val acc {best_val_acc * 100:.2f}% (epoch {best_epoch}).")
+                # Rebuild early-stopping state from the saved history so resumed
+                # runs keep the same patience counter even for older checkpoints.
+                if es is not None and history_rows:
+                    es_best, es_wait = None, 0
+                    for row in history_rows:
+                        value = float(row[es["monitor"]])
+                        if _es_improved(value, es_best, es["mode"], es["min_delta"]):
+                            es_best, es_wait = value, 0
+                        else:
+                            es_wait += 1
+                    saved_es = _normalize_early_stopping(ckpt.get("early_stopping"))
+                    saved_stopped = bool(ckpt.get("stopped_early", False))
+                    saved_epoch = ckpt.get("stopped_epoch")
+                    if (saved_stopped and saved_es == es
+                            and (saved_max_epochs is None
+                                 or int(epochs) <= int(saved_max_epochs))):
+                        resume_finished = True
+                        stopped_early = True
+                        stopped_epoch = saved_epoch
+                        es_wait = int(ckpt.get("es_wait", es_wait))
+                    elif saved_stopped and saved_max_epochs is not None and int(epochs) > int(saved_max_epochs):
+                        # User asked for a larger max epoch budget: allow the run
+                        # to continue with a fresh patience counter.
+                        stopped_early, stopped_epoch, es_wait = False, None, 0
             else:
                 log("Existing checkpoint uses different configuration -> "
                     "training from scratch.")
@@ -309,62 +382,95 @@ def fit_model(model, train_loader, val_loader, criterion, optimizer, device, epo
                     stale.unlink()
 
     allowed_resume_epochs = start_epoch - 1
-    if epochs < allowed_resume_epochs:
+    skip_training = False
+    if resume_finished:
+        log(f"Previous run early-stopped at epoch {stopped_epoch}; restoring the "
+            "best checkpoint without retraining.")
+        skip_training = True
+    elif epochs < allowed_resume_epochs:
         log(f"Requested epochs={epochs} < already trained epochs={allowed_resume_epochs}; "
             "skipping training and evaluating the existing best checkpoint.")
+        skip_training = True
+    elif start_epoch > epochs and history_rows:
+        log(f"Already trained {allowed_resume_epochs} epochs (requested "
+            f"{epochs}); skipping training and restoring the best checkpoint.")
+        skip_training = True
 
     epochs_this_run = 0
-    for epoch in range(start_epoch, epochs + 1):
-        t0 = time.time()
-        train_loss, train_acc = train_one_epoch(
-            model, train_loader, criterion, optimizer, device)
-        val_stats = evaluate_loss_acc(model, val_loader, criterion, device)
-        val_loss, val_acc = val_stats["loss"], val_stats["accuracy"]
-        dt = time.time() - t0
-        epochs_this_run += 1
+    if not skip_training:
+        for epoch in range(start_epoch, epochs + 1):
+            t0 = time.time()
+            train_loss, train_acc = train_one_epoch(
+                model, train_loader, criterion, optimizer, device)
+            val_stats = evaluate_loss_acc(model, val_loader, criterion, device)
+            val_loss, val_acc = val_stats["loss"], val_stats["accuracy"]
+            dt = time.time() - t0
+            epochs_this_run += 1
 
-        history_rows.append({
-            "epoch": int(epoch),
-            "train_loss": float(train_loss),
-            "train_acc": float(train_acc),
-            "val_loss": float(val_loss),
-            "val_acc": float(val_acc),
-            "epoch_time_sec": float(dt),
-        })
-
-        improved = (val_acc > best_val_acc) or (
-            val_acc == best_val_acc and val_loss < best_val_loss)
-        if improved:
-            best_val_acc, best_val_loss, best_epoch = (
-                float(val_acc), float(val_loss), int(epoch))
-            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            if best_ckpt_path is not None:
-                torch.save({
-                    "model_state_dict": best_state,
-                    "epoch": int(epoch),
-                    "val_loss": float(val_loss),
-                    "val_accuracy": float(val_acc),
-                    "config": run_meta,
-                }, best_ckpt_path)
-
-        if save_dir is not None:
-            pd.DataFrame(history_rows, columns=history_cols).to_csv(hist_csv, index=False)
-            torch.save({
-                "model_state_dict": model.state_dict(),
-                "optimizer_state_dict": optimizer.state_dict(),
+            history_rows.append({
                 "epoch": int(epoch),
-                "best_epoch": int(best_epoch),
-                "best_val_acc": float(best_val_acc),
-                "best_val_loss": float(best_val_loss),
-                "history": history_rows,
-                "config": run_meta,
-            }, last_ckpt_path)
+                "train_loss": float(train_loss),
+                "train_acc": float(train_acc),
+                "val_loss": float(val_loss),
+                "val_acc": float(val_acc),
+                "epoch_time_sec": float(dt),
+            })
 
-        mark = "  *best*" if improved else ""
-        log(f"Epoch {epoch:02d}/{epochs:02d} | "
-            f"train loss {train_loss:.4f} acc {train_acc * 100:6.2f}% | "
-            f"val loss {val_loss:.4f} acc {val_acc * 100:6.2f}% | "
-            f"{dt:5.1f}s{mark}")
+            improved = (val_acc > best_val_acc) or (
+                val_acc == best_val_acc and val_loss < best_val_loss)
+            if improved:
+                best_val_acc, best_val_loss, best_epoch = (
+                    float(val_acc), float(val_loss), int(epoch))
+                best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                if best_ckpt_path is not None:
+                    torch.save({
+                        "model_state_dict": best_state,
+                        "epoch": int(epoch),
+                        "val_loss": float(val_loss),
+                        "val_accuracy": float(val_acc),
+                        "config": run_meta,
+                    }, best_ckpt_path)
+
+            if es is not None:
+                metric_value = float(history_rows[-1][es["monitor"]])
+                if _es_improved(metric_value, es_best, es["mode"], es["min_delta"]):
+                    es_best, es_wait = metric_value, 0
+                else:
+                    es_wait += 1
+                if es_wait >= es["patience"]:
+                    stopped_early = True
+                    stopped_epoch = int(epoch)
+
+            if save_dir is not None:
+                pd.DataFrame(history_rows, columns=history_cols).to_csv(hist_csv, index=False)
+                torch.save({
+                    "model_state_dict": model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
+                    "epoch": int(epoch),
+                    "max_epochs": int(epochs),
+                    "best_epoch": int(best_epoch),
+                    "best_val_acc": float(best_val_acc),
+                    "best_val_loss": float(best_val_loss),
+                    "history": history_rows,
+                    "config": run_meta,
+                    "early_stopping": es,
+                    "stopped_early": bool(stopped_early),
+                    "stopped_epoch": stopped_epoch,
+                    "es_best": es_best,
+                    "es_wait": int(es_wait),
+                }, last_ckpt_path)
+
+            mark = "  *best*" if improved else ""
+            log(f"Epoch {epoch:02d}/{epochs:02d} | "
+                f"train loss {train_loss:.4f} acc {train_acc * 100:6.2f}% | "
+                f"val loss {val_loss:.4f} acc {val_acc * 100:6.2f}% | "
+                f"{dt:5.1f}s{mark}")
+
+            if stopped_early:
+                log(f"Early stopping at epoch {epoch:02d}: {es['monitor']} did not "
+                    f"improve by >= {es['min_delta']:g} for {es['patience']} "
+                    f"consecutive epochs (best epoch {best_epoch}).")
+                break
 
     history = pd.DataFrame(history_rows, columns=history_cols)
 
@@ -386,6 +492,10 @@ def fit_model(model, train_loader, val_loader, criterion, optimizer, device, epo
         "best_val_loss": float(best_val_loss),
         "epochs_completed": epochs_completed,
         "epochs_this_run": int(epochs_this_run),
+        "max_epochs": int(epochs),
+        "early_stopping": es,
+        "stopped_early": bool(stopped_early),
+        "stopped_epoch": stopped_epoch,
     }
 
 

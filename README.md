@@ -52,7 +52,7 @@ so every result is reproducible.
 pip install -r requirements.txt
 python -m src.phase1
 python -m src.phase2          # requires PyTorch; trains the baseline CNN
-python -m src.phase3          # Phase 3: five tuning configurations with per-experiment epochs
+python -m src.phase3          # Phase 3: six tuning configurations with unified early stopping
 ```
 
 Phase 1 outputs (tables as `.csv`, figures as `.png`, split indices as `.csv`) are written to
@@ -65,17 +65,23 @@ Colab (CPU training is much slower). Re-running `python -m src.phase2` resumes f
 `outputs/phase2/last_checkpoint.pt` when the hyperparameters match; pass `--no-resume` to
 train from scratch.
 
-Phase 3 trains the five tuning configurations in `config.PHASE3_TUNING_EXPERIMENTS` with
-their per-experiment budgets (`config.PHASE3_TUNING_EPOCHS`: E1 70, E3 80, E4 80, E5 60,
-E6 60; 350 epochs total).  Outputs are written to `outputs/phase3/` (or
-`outputs/phase3_extended/` with `--extended` / in the notebook on Drive): per-experiment
-checkpoints/histories/curves under `experiments/<name>/`, the tuning summary
-(`experiments_summary.csv` + `.png`), the best model (`best_model.pt`, `best_experiment.json`,
-`architecture.txt`, `training_history.csv`, `training_curves.png`), the full test evaluation
-set (metrics, per-class metrics, confusions, confusion matrix, ROC, sample predictions,
-misclassified), and the two-row `comparison_with_phase2.csv` (Phase 2 baseline vs the best Phase 3
-model).  Each experiment is resumed from its own checkpoint when the configuration matches;
-pass `--no-resume` to retrain all experiments from scratch.  Results are written incrementally:
+Phase 3 trains the six tuning configurations in `config.PHASE3_TUNING_EXPERIMENTS` with a
+**unified early-stopping policy**: every experiment trains for at most
+`config.PHASE3_MAX_EPOCHS = 100` epochs and stops early when the monitored validation accuracy
+does not improve by at least `config.PHASE3_EARLY_STOPPING["min_delta"] = 0.001` for
+`patience = 10` consecutive epochs (standard early stopping — Prechelt 1998; Keras
+`EarlyStopping`; PyTorch Lightning `EarlyStopping`), restoring the best validation checkpoint.
+`E2_no_dropout` keeps the 15-epoch pilot budget it originally ran with (it peaked at epoch 13
+and degraded by epoch 15), so it is reused from the saved snapshot instead of being retrained.
+Outputs are written to `outputs/phase3/` (or `outputs/phase3_extended/` with `--extended` / in
+the notebook on Drive): per-experiment checkpoints/histories/curves under `experiments/<name>/`,
+the tuning summary (`experiments_summary.csv` + `.png`), the best model (`best_model.pt`,
+`best_experiment.json`, `architecture.txt`, `training_history.csv`, `training_curves.png`), the
+full test evaluation set (metrics, per-class metrics, confusions, confusion matrix, ROC, sample
+predictions, misclassified), and the two-row `comparison_with_phase2.csv` (Phase 2 baseline vs
+the best Phase 3 model).  Each experiment is resumed from its own checkpoint when the
+configuration matches and already-completed / early-stopped runs are not retrained; pass
+`--no-resume` to retrain all experiments from scratch.  Results are written incrementally:
 after every epoch the checkpoint is saved; after every finished experiment its best checkpoint
 is evaluated on the test set (artifacts stored in `experiments/<name>/`) and the shared
 `experiments_summary.csv`, `experiments_summary.png` and `progress.md` are updated, so an
@@ -93,9 +99,12 @@ missing) and loads the Phase 1–3 tables, metrics, histories and figures from d
 `src/artifacts.py` — so re-running the notebook after the final network is trained just displays
 the results.  The final Phase 3 snapshot is read from
 `MyDrive/Colab Notebooks/CI_CNN/outputs/phase3_extended/` (with local
-`outputs/phase3_extended/` / `outputs/phase3/` fallbacks).  Set `RERUN_TRAINING = True` only to
-run the training pipeline again; checkpoints are then resumed unless
-`RESUME_FROM_CHECKPOINTS = False` (retrain from scratch).
+`outputs/phase3_extended/` / `outputs/phase3/` fallbacks).  The final snapshot contains all six
+tuning experiments (E1–E6, including the 15-epoch `E2_no_dropout` pilot; older five-experiment
+snapshots are accepted and the E2 row is merged from another snapshot when available).  Set
+`RERUN_TRAINING = True` only to run the training pipeline again; checkpoints are then resumed
+unless `RESUME_FROM_CHECKPOINTS = False` (retrain from scratch), so completed / early-stopped
+runs do not consume runtime again.
 
 ## Phase 2 baseline at a glance
 
@@ -114,20 +123,26 @@ run the training pipeline again; checkpoints are then resumed unless
   **Dropout** (Dropout2d after each block, Dropout before the classifier); **596,434 trainable
   parameters** (< 1,000,000).
 * Training-only **data augmentation** (horizontal flip, ±8° rotation, colour jitter),
-  **weight decay**, and a single **hyperparameter-tuning comparison** of five configurations in
+  **weight decay**, and a single **hyperparameter-tuning comparison** of six configurations in
   `config.PHASE3_EXPERIMENTS` / `config.PHASE3_TUNING_EXPERIMENTS`: reference improved
-  configuration `E1` plus one-factor variations of learning rate (`E3`), optimizer
-  (`E4`: SGD + momentum), batch size (`E5`) and augmentation (`E6`).  Each experiment has its
-  own epoch budget (`config.PHASE3_TUNING_EPOCHS`: E1 70, E3 80, E4 80, E5 60, E6 60; 350
-  epochs total).  Best validation accuracy wins (ties: lower validation loss); its best
-  checkpoint is evaluated on the test set and compared with Phase 2.
+  configuration `E1` plus one-factor variations of dropout (`E2`: no dropout), learning rate
+  (`E3`), optimizer (`E4`: SGD + momentum), batch size (`E5`) and augmentation (`E6`).
+  **Unified early stopping** replaces hand-picked per-experiment epoch counts: max 100 epochs,
+  monitor `val_acc`, `min_delta = 0.001`, `patience = 10`, restore the best validation
+  checkpoint (ties broken by lower validation loss).  `E2_no_dropout` keeps its original
+  15-epoch pilot run.  Best validation accuracy wins; its best checkpoint is evaluated on the
+  test set and compared with Phase 2.
 * Shared training/evaluation logic lives in `src/engine.py` (used by both Phase 2 and Phase 3).
 
-The completed run (5/5 experiments):
+The saved final snapshot (6/6 experiments; E1/E3/E4/E5/E6 were completed under the earlier
+fixed budgets 70/80/80/60/60 and E2 is the original 15-epoch pilot; `RERUN_TRAINING = False`
+loads these results without training, while `True` resumes from the checkpoints under the
+max-100 early-stopping policy):
 
-| Experiment | Budget | Best epoch | Best val acc | Best val loss | Test acc | Test loss |
+| Experiment | Epochs done | Best epoch | Best val acc | Best val loss | Test acc | Test loss |
 |---|---|---|---|---|---|---|
 | `E1_bn_drop0.3_aug_adam_1e-3` | 70 | 70 | 96.49% | 0.1472 | **93.48%** | 0.2603 |
+| `E2_no_dropout` | 15 | 13 | 96.11% | 0.1536 | 90.33% | 0.3483 |
 | `E3_adam_lr3e-4` | 80 | 79 | 94.97% | 0.1992 | 91.68% | 0.3144 |
 | `E4_sgd_lr1e-2` | 80 | 78 | 94.80% | 0.2064 | 92.03% | 0.3024 |
 | `E5_batch64` | 60 | 58 | 95.77% | 0.1483 | 92.18% | 0.2823 |
@@ -136,14 +151,16 @@ The completed run (5/5 experiments):
 `E6_no_augmentation` wins by validation accuracy (98.66%, val loss 0.0672; test acc 93.20%,
 test loss 0.2726, macro F1 93.21%, macro AUC 0.9987, top-5 97.85%), improving test accuracy by
 +8.50 pp over the Phase 2 baseline (84.70%).  `E1` has the highest test accuracy (93.48%) but a
-lower validation accuracy (96.49%), and model selection uses validation only.  The notebook
-writes Phase 3 outputs to Google Drive (`PERSIST_TO_DRIVE = True`), so every completed
-experiment / epoch survives Colab timeouts and the next session resumes from there.  Results
-are written incrementally: after every epoch the checkpoint is saved; after every finished
-experiment its best checkpoint is evaluated on the test set (metrics, confusion matrix, ROC,
-predictions stored in `experiments/<name>/`) and the shared `experiments_summary.csv`,
-`experiments_summary.png` and `progress.md` are updated.  The final comparison table has two
-rows (Phase 2 baseline and the final Phase 3 model).
+lower validation accuracy (96.49%), and model selection uses validation only.  The 15-epoch
+`E2_no_dropout` pilot peaks at epoch 13 (val 96.11%, test 90.33%) and degrades by epoch 15
+(val 92.60%, val loss 0.2483, train acc 97.96%), illustrating why early stopping restores the
+best checkpoint.  The notebook writes Phase 3 outputs to Google Drive
+(`PERSIST_TO_DRIVE = True`), so every completed experiment / epoch survives Colab timeouts and
+the next session resumes from there.  Results are written incrementally: after every epoch the
+checkpoint is saved; after every finished experiment its best checkpoint is evaluated on the
+test set (metrics, confusion matrix, ROC, predictions stored in `experiments/<name>/`) and the
+shared `experiments_summary.csv`, `experiments_summary.png` and `progress.md` are updated.  The
+final comparison table has two rows (Phase 2 baseline and the final Phase 3 model).
 
 ## Phases
 

@@ -305,6 +305,23 @@ def load_phase3_outputs(out_dir=None) -> dict:
         best_name = json.loads(
             (out / "best_experiment.json").read_text(encoding="utf-8")
         ).get("best_experiment")
+
+    # The final snapshot should contain all six experiments (including the
+    # 15-epoch E2_no_dropout pilot).  Older snapshots only have the five
+    # extended runs; recover E2 from another snapshot folder when possible.
+    if "name" in summary.columns and "E2_no_dropout" not in set(
+            summary["name"].astype(str)):
+        for cand in (out, Path(config.PHASE3_EXTENDED_OUTPUT_DIR),
+                     Path(config.PHASE3_OUTPUT_DIR)):
+            e2_row = _e2_row_from_snapshot(cand)
+            if e2_row:
+                order = {n: i for i, n in enumerate(config.PHASE3_TUNING_NAMES)}
+                summary = pd.concat([summary, pd.DataFrame([e2_row])],
+                                    ignore_index=True)
+                summary["_ord"] = summary["name"].astype(str).map(order).fillna(999)
+                summary = summary.sort_values("_ord").drop(columns="_ord").reset_index(drop=True)
+                break
+
     best_row = {}
     if best_name is not None and "name" in summary.columns:
         match = summary[summary["name"] == best_name]
@@ -327,6 +344,8 @@ def load_phase3_outputs(out_dir=None) -> dict:
         f"Best experiment        : {info.get('best_experiment')}",
         f"Best config            : {json.dumps(info.get('best_config', {}))}",
         f"Trainable parameters   : {info.get('trainable_params', 0):,}",
+        f"Experiments            : {len(summary)} "
+        f"({', '.join(str(n).split('_')[0] for n in summary['name'])})",
         f"Best epoch             : {info.get('best_epoch')} | "
         f"val loss {info.get('best_val_loss', float('nan')):.4f} | "
         f"val acc {info.get('best_val_acc', float('nan')) * 100:.2f}%",
@@ -351,8 +370,111 @@ def load_phase3_outputs(out_dir=None) -> dict:
     }
 
 
+def _e2_row_from_snapshot(candidate: Path):
+    """Try to recover the E2_no_dropout summary row from another snapshot."""
+    # 1) experiment_info.json inside the experiment folder (richest source)
+    info_path = candidate / "experiments" / "E2_no_dropout" / "experiment_info.json"
+    if info_path.exists():
+        try:
+            return json.loads(info_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    # 2) experiments_summary.csv of another snapshot
+    summary_path = candidate / "experiments_summary.csv"
+    if summary_path.exists():
+        try:
+            df = pd.read_csv(summary_path)
+            if "name" in df.columns:
+                match = df[df["name"].astype(str) == "E2_no_dropout"]
+                if len(match):
+                    return match.iloc[0].to_dict()
+        except Exception:
+            pass
+    # 3) older comparison_with_phase2.csv contains an E2 pilot row
+    comp_path = candidate / "comparison_with_phase2.csv"
+    if comp_path.exists():
+        try:
+            comp = pd.read_csv(comp_path)
+            model_col = comp["Model"].astype(str)
+            match = comp[model_col.str.contains("E2_no_dropout", regex=False)]
+            if len(match):
+                r = match.iloc[0]
+                cfg = next((e for e in config.PHASE3_EXPERIMENTS
+                            if e["name"] == "E2_no_dropout"), {})
+                return {
+                    "name": "E2_no_dropout",
+                    "model": cfg.get("model", "improved"),
+                    "optimizer": cfg.get("optimizer", "adam"),
+                    "lr": cfg.get("lr", 1e-3),
+                    "batch_size": cfg.get("batch_size", 32),
+                    "weight_decay": cfg.get("weight_decay", 1e-4),
+                    "dropout": cfg.get("dropout", 0.0),
+                    "augment": cfg.get("augment", True),
+                    "methods": "BatchNorm, Augmentation (flip/rot/jitter), Weight decay(0.0001)",
+                    "trainable_params": r.get("Trainable params"),
+                    "epochs_completed": 15,
+                    "epochs_target": 15,
+                    "stopped_early": False,
+                    "best_epoch": r.get("Best epoch"),
+                    "best_val_acc": r.get("Best val accuracy"),
+                    "best_val_loss": r.get("Best val loss"),
+                    "test_loss": r.get("Test loss"),
+                    "test_acc": r.get("Test accuracy"),
+                    "total_time_sec": r.get("Training time (s)"),
+                }
+        except Exception:
+            pass
+    # 4) partial experiment folder from the 15-epoch pilot (val metrics only)
+    hist_path = candidate / "experiments" / "E2_no_dropout" / "training_history.csv"
+    if hist_path.exists():
+        try:
+            h = pd.read_csv(hist_path)
+            if len(h):
+                best = h.sort_values(["val_acc", "val_loss"],
+                                     ascending=[False, True]).iloc[0]
+                last = h.iloc[-1]
+                cfg = next((e for e in config.PHASE3_EXPERIMENTS
+                            if e["name"] == "E2_no_dropout"), {})
+                return {
+                    "name": "E2_no_dropout",
+                    "model": cfg.get("model", "improved"),
+                    "optimizer": cfg.get("optimizer", "adam"),
+                    "lr": cfg.get("lr", 1e-3),
+                    "batch_size": cfg.get("batch_size", 32),
+                    "weight_decay": cfg.get("weight_decay", 1e-4),
+                    "dropout": cfg.get("dropout", 0.0),
+                    "augment": cfg.get("augment", True),
+                    "methods": "BatchNorm, Augmentation (flip/rot/jitter), Weight decay(0.0001)",
+                    "trainable_params": 596434,
+                    "epochs_completed": int(h["epoch"].max()),
+                    "epochs_target": 15,
+                    "stopped_early": False,
+                    "best_epoch": int(best["epoch"]),
+                    "best_val_acc": float(best["val_acc"]),
+                    "best_val_loss": float(best["val_loss"]),
+                    "train_acc_at_best": float(best["train_acc"]),
+                    "train_loss_at_best": float(best["train_loss"]),
+                    "final_train_acc": float(last["train_acc"]),
+                    "final_train_loss": float(last["train_loss"]),
+                    "final_val_acc": float(last["val_acc"]),
+                    "final_val_loss": float(last["val_loss"]),
+                    "train_val_gap": float(last["train_acc"] - last["val_acc"]),
+                    "total_time_sec": float(h["epoch_time_sec"].sum()),
+                }
+        except Exception:
+            pass
+    return None
+
+
 def find_phase3_output_dir(preferred=None) -> Path:
-    """Locate the saved final Phase 3 snapshot (Drive or local fallback)."""
+    """Locate a saved final Phase 3 snapshot (Drive or local fallback).
+
+    A valid final snapshot contains the five extended tuning experiments
+    (E1/E3/E4/E5/E6) and ideally also the 15-epoch E2_no_dropout pilot;
+    snapshots that only have the five are accepted, in which case
+    :func:`load_phase3_outputs` merges the E2 pilot row from another snapshot
+    when it can find it.
+    """
     candidates = []
     for value in (preferred, config.PHASE3_EXTENDED_OUTPUT_DIR,
                   config.PHASE3_OUTPUT_DIR):
@@ -362,6 +484,7 @@ def find_phase3_output_dir(preferred=None) -> Path:
         if path not in candidates:
             candidates.append(path)
     expected_names = set(config.PHASE3_TUNING_NAMES)
+    core_names = expected_names - {"E2_no_dropout"}
     for path in candidates:
         info_path = path / "run_info.json"
         summary_path = path / "experiments_summary.csv"
@@ -370,15 +493,13 @@ def find_phase3_output_dir(preferred=None) -> Path:
                 and (path / "metrics.csv").exists()):
             continue
         try:
-            info = json.loads(info_path.read_text(encoding="utf-8"))
             summary = pd.read_csv(summary_path)
         except Exception:
             continue
         names = set(summary.get("name", pd.Series(dtype=str)).astype(str))
-        # Final Phase 3 snapshots contain exactly the five tuning experiments
-        # (older "Phase 3 extended" snapshots use the same names).
-        if (expected_names.issubset(names)
-                and len(summary) == len(expected_names)):
+        if (core_names.issubset(names)
+                and names.issubset(expected_names)
+                and len(summary) in (len(core_names), len(expected_names))):
             return path
     raise FileNotFoundError(
         "No saved Phase 3 snapshot found.  Looked in: "
