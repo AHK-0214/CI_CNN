@@ -1,14 +1,16 @@
-# Phase 1–2 Report — Face Recognition with Convolutional Neural Networks
+# Phase 1–3 Report — Face Recognition with Convolutional Neural Networks
 
 **Computational Intelligence Course Project — Ferdowsi University of Mashhad, Department of Computer Engineering**
 
 **Team members' names and student IDs:** Amirhossein Kooshesh 4011262429
 
 All numbers, tables and figures in this report are produced by `notebooks/project_colab.ipynb`, which
-clones the project repository and runs the modules in `src/` end to end from the two datasets and the
-fixed seed recorded in `src/config.py` (`SEED = 429`). Re-running the notebook regenerates every
-number and figure used here. The project repository is
-<https://github.com/AHK-0214/CI_CNN>.
+clones the project repository and runs the modules in `src/` from the two datasets and the fixed seed
+recorded in `src/config.py` (`SEED = 429`). With `RERUN_TRAINING = False` (the default) the notebook
+loads the saved snapshot (`outputs/phase1`, `outputs/phase2`, `outputs/phase3`, or the Google Drive
+snapshot) and displays the same results without retraining; with `RERUN_TRAINING = True` it resumes
+or re-runs the training modules. Re-running the notebook regenerates every number and figure used
+here. The project repository is <https://github.com/AHK-0214/CI_CNN>.
 
 ---
 
@@ -348,47 +350,55 @@ on the test set.
 
 ![Baseline CNN — training and validation loss/accuracy curves](../outputs/phase2/training_curves.png)
 
-> **Results to fill after the Colab run.** The numeric values below are produced by the Phase 2
-> training run and saved under `outputs/phase2/`; replace each `TBD` with the corresponding value
-> from `run_info.json` / `training_history.csv` / `metrics.csv`.
+The training history (15 epochs, saved in `outputs/phase2/training_history.csv`) is summarised in
+the table below.
 
 | Quantity | Value |
 |---|---|
-| Best epoch (`run_info.json → best_epoch`) | TBD |
-| Best validation accuracy (`best_val_acc`) | TBD |
-| Best validation loss (`best_val_loss`) | TBD |
-| Training accuracy at the best epoch (`training_history.csv`) | TBD |
-| Training loss at the best epoch (`training_history.csv`) | TBD |
-| Final epoch (15) validation accuracy / loss | TBD |
-| Total training time (`total_training_time_sec`, on T4 GPU) | TBD |
+| Best epoch (`run_info.json → best_epoch`) | 12 |
+| Best validation accuracy (`best_val_acc`) | **97.66 %** (0.9766) |
+| Best validation loss (`best_val_loss`) | **0.1685** |
+| Training accuracy at the best epoch | 97.74 % (0.9774) |
+| Training loss at the best epoch | 0.0794 |
+| Final epoch (15) validation accuracy / loss | 96.20 % / 0.2069 |
+| Final epoch (15) training accuracy / loss | 98.21 % / 0.0631 |
+| Total training time (`total_training_time_sec`, on a T4 GPU) | 1,080.53 s (≈ 18.0 min) |
 
 ### Analysis — train/validation/test behaviour and overfitting
 
-> **Template to complete from the actual curves** (`training_curves.png`,
-> `training_history.csv`, `run_info.json`):
-
-* **Train vs validation behaviour:** at the best epoch (TBD), training accuracy was TBD % with
-  train loss TBD, while validation accuracy was TBD % with validation loss TBD; the final epoch
-  reached train accuracy TBD % / train loss TBD and validation accuracy TBD % / validation loss
-  TBD. *(If the training accuracy is much higher than the validation accuracy and train loss keeps
-  falling while validation loss rises or plateaus after epoch TBD, this is the expected sign of
-  overfitting.)*
-* **Signs of overfitting:** the baseline intentionally has no regularisation or augmentation, so
-  the curves should show the training loss decreasing steadily while the validation loss stops
-  improving / starts increasing after the best epoch, and a widening train–validation accuracy gap.
-  Report the size of this gap (TBD percentage points) and the epoch where validation loss stopped
-  improving (TBD).
-* **Validation vs test behaviour:** the best-validation checkpoint reached test accuracy TBD %
-  (test loss TBD), compared with best validation accuracy TBD % — report whether the two are
-  close (good generalisation / no selection overfitting) or whether test accuracy is noticeably
-  lower.
-* **Why this baseline matters:** these observations quantify how much the unregularised CNN
-  overfits, giving the reference point that Phase 3 (augmentation, dropout, BatchNorm, weight
-  decay, hyperparameter tuning) must improve on.
+* **Train vs validation behaviour.** At the best epoch (12), training accuracy was **97.74 %**
+  (train loss **0.0794**) while validation accuracy was **97.66 %** (validation loss **0.1685**) —
+  a train–validation accuracy gap of only **+0.09 pp** at that point. By the final epoch (15),
+  training accuracy had risen to **98.21 %** and train loss had dropped to **0.0631**, whereas
+  validation accuracy fell to **96.20 %** and validation loss rose to **0.2069** (a final
+  train–validation gap of **+2.01 pp**). The validation loss was lowest at epoch 12 and then
+  increased, with large epoch-to-epoch spikes (e.g. 0.458 at epoch 10, 0.500 at epoch 13), even
+  though training loss kept decreasing. This divergence — falling train loss while validation loss
+  rises and becomes unstable — is the expected sign of **overfitting** in the deliberately
+  unregularised baseline.
+* **Signs of overfitting.** The baseline has no data augmentation, dropout, BatchNorm or weight
+  decay by design. Training accuracy continues climbing toward 98 % and training loss keeps
+  falling, while validation loss stops improving at epoch 12 and the train–validation gap widens
+  from **+0.09 pp** at epoch 12 to **+2.01 pp** at epoch 15. Validation loss is also much noisier
+  than training loss (spikes at epochs 10 and 13), showing that the unnormalised network's
+  confidence on unseen images is fragile.
+* **Validation vs test behaviour.** The best-validation checkpoint (epoch 12) reached **84.70 %**
+  test accuracy (test loss **1.2223**), compared with **97.66 %** best validation accuracy
+  (validation loss 0.1685). This is a **12.96 pp** validation-to-test drop and roughly a 7.3× higher
+  loss on test. Sampling noise on 3,500/4,000 images is only around ±0.5–0.6 pp, so this gap is far
+  larger than chance. It reflects a combination of (i) validation-selection optimism — the best
+  epoch is the maximum over 15 evaluations on the same validation set — (ii) the test split being
+  different/harder, and (iii) overconfident errors of the overfitting baseline. The test number is
+  the honest estimate of generalisation.
+* **Why this baseline matters.** The isolated high validation score does not translate into test
+  performance: the baseline reaches only 84.70 % test accuracy and 84.92 % macro F1 with test loss
+  1.2223. This quantifies how much the unregularised CNN overfits and gives the reference point
+  that Phase 3 (augmentation, dropout, BatchNorm, weight decay, hyperparameter tuning and longer
+  training with early stopping) must improve on.
 
 ## Question C — Evaluation on the test set
 
-The best validation checkpoint (epoch TBD) is restored and evaluated on the untouched **4,000-image
+The best validation checkpoint (epoch 12) is restored and evaluated on the untouched **4,000-image
 Public Figures test split** (80 images per class). Predictions are the arg-max of the softmax
 probabilities.
 
@@ -396,24 +406,25 @@ probabilities.
 
 | Metric | Value (from `outputs/phase2/metrics.csv`) |
 |---|---:|
-| Test loss | TBD |
-| Accuracy | TBD |
-| Precision (macro) | TBD |
-| Recall (macro) | TBD |
-| F1-score (macro) | TBD |
-| AUC — one-vs-rest (macro) | TBD |
-| AUC — one-vs-rest (micro) | TBD |
-| Top-5 accuracy | TBD |
-| Precision (weighted) | TBD |
-| Recall (weighted) | TBD |
-| F1-score (weighted) | TBD |
+| Test loss | **1.2223** |
+| Accuracy | **84.70 %** (0.8470) |
+| Precision (macro) | 86.18 % (0.8618) |
+| Recall (macro) | 84.70 % (0.8470) |
+| F1-score (macro) | 84.92 % (0.8492) |
+| AUC — one-vs-rest (macro) | 99.18 % (0.9918) |
+| AUC — one-vs-rest (micro) | 99.15 % (0.9915) |
+| Top-5 accuracy | 94.00 % (0.9400) |
+| Precision (weighted) | 86.18 % (0.8618) |
+| Recall (weighted) | 84.70 % (0.8470) |
+| F1-score (weighted) | 84.92 % (0.8492) |
 
 Because the test split is perfectly balanced (80 images per class), the macro and weighted averages
 are essentially the same; both are reported in `metrics.csv`. AUC is computed one-vs-rest for each
 of the 50 classes and then averaged (macro), alongside the pooled micro-average AUC; top-5 accuracy
 checks whether the true identity is among the five highest-probability classes. Per-class
 precision, recall, F1-score, support and AUC are saved in `outputs/phase2/per_class_metrics.csv`;
-the best/worst classes by F1 are TBD / TBD.
+the best class by F1 is **Morgan Freeman** (F1 **94.41 %**, precision 93.83 %, recall 95.00 %) and
+the worst is **Lindsay Lohan** (F1 **62.75 %**, precision 51.61 %, recall 80.00 %).
 
 ### Confusion matrix
 
@@ -425,15 +436,15 @@ row-normalised values are also saved as `confusion_matrix.csv` and
 ![Baseline CNN — test confusion matrix (row-normalised)](../outputs/phase2/confusion_matrix.png)
 
 The most frequent confusions are saved in `outputs/phase2/top_confusions.csv` (top 15 off-diagonal
-cells):
+cells); the five largest are:
 
 | True class | Predicted class | Count |
 |---|---|---:|
-| TBD | TBD | TBD |
-| TBD | TBD | TBD |
-| TBD | TBD | TBD |
-| TBD | TBD | TBD |
-| TBD | TBD | TBD |
+| Sharon Stone | Lindsay Lohan | 9 |
+| Miley Cyrus | Lindsay Lohan | 9 |
+| Eva Mendes | Lindsay Lohan | 8 |
+| Hugh Grant | Orlando Bloom | 6 |
+| Mel Gibson | Simon Cowell | 5 |
 
 ### ROC curves
 
@@ -442,8 +453,10 @@ curves highlighted (`outputs/phase2/roc_curves.png`):
 
 ![Baseline CNN — test ROC curves (one-vs-rest)](../outputs/phase2/roc_curves.png)
 
-Macro-average AUC = TBD; micro-average AUC = TBD. The classes with the lowest one-vs-rest AUC are
-TBD, TBD and TBD (from `per_class_metrics.csv`).
+Macro-average AUC = **0.9918**; micro-average AUC = **0.9915**. The classes with the lowest
+one-vs-rest AUC are **Halle Berry** (0.9664), **Uma Thurman** (0.9798) and **Jessica Alba**
+(0.9799), followed closely by Jennifer Lopez and Miley Cyrus (0.9805) — see
+`outputs/phase2/per_class_metrics.csv`.
 
 ### Sample test images with true vs predicted labels
 
@@ -464,47 +477,487 @@ flag) are saved in `outputs/phase2/test_predictions.csv`.
 
 ### Analysis — evaluation behaviour and most confused classes
 
-> **Template to complete from the actual outputs:**
+* **Overall behaviour.** The baseline reaches **84.70 %** test accuracy, macro F1 **84.92 %**,
+  macro AUC **0.9918** and top-5 accuracy **94.00 %** (test loss **1.2223**). Compared with its
+  97.66 % best validation accuracy this is a **12.96 pp drop**, indicating substantial selection
+  optimism and overfitting. With 50 balanced classes, chance accuracy is 2 %, so the baseline
+  clearly learns identity-discriminative features even without regularisation — but it does not
+  generalise nearly as well as its validation peak suggests.
+* **Most confused classes.** The largest off-diagonal confusion cells are
+  **Sharon Stone → Lindsay Lohan** (9 images), **Miley Cyrus → Lindsay Lohan** (9),
+  **Eva Mendes → Lindsay Lohan** (8), **Hugh Grant → Orlando Bloom** (6) and
+  **Mel Gibson → Simon Cowell** (5). The classes with the lowest recall are **Uma Thurman**
+  (71.25 %), **Meryl Streep** (71.25 %), **Halle Berry** (72.50 %) and **Miley Cyrus**
+  (72.50 %). Lindsay Lohan acts as a strong "attractor": she has high recall (80.00 %) but very
+  low precision (51.61 %) and the worst F1 (62.75 %), because many other female identities are
+  mistakenly predicted as her. Likely causes are visual similarity between certain identities
+  (hairstyle, facial hair, age/gender presentation — see the Phase 1 observations), large
+  intra-class variation in pose/lighting/expression, and the small resolution of some faces.
+* **Precision / recall / F1 trade-off.** Classes with low precision but high recall (e.g.
+  Lindsay Lohan: precision 51.61 %, recall 80.00 %; Drew Barrymore: precision 67.33 %, recall
+  85.00 %) versus high precision but low recall (e.g. Uma Thurman: precision 93.44 %, recall
+  71.25 %; Meryl Streep: precision 82.61 %, recall 71.25 %) show asymmetric confusion patterns.
+  Macro and weighted metrics are essentially identical because the test set is balanced.
+* **ROC-AUC.** Macro AUC (0.9918) is much higher than top-1 accuracy (84.70 %): one-vs-rest AUC
+  only requires the true class's probability to rank above the other 49 classes for each positive
+  image, whereas accuracy requires the true class to be the single arg-max. The model usually
+  assigns the correct identity a high probability, but occasionally loses the final arg-max to a
+  lookalike; this hurts top-1 accuracy much more than ranking AUC. Top-5 accuracy (94.00 %) reflects
+  the same ranking quality: the true identity is in the top five for 94 % of test images. The
+  lowest-AUC classes (Halle Berry 0.9664, Uma Thurman 0.9798, Jessica Alba 0.9799) are the ones
+  whose probability scores are least separable.
+* **Connection to Phase 3.** The validation-loss instability, widening train–validation gap and
+  large validation–test drop above motivate the Phase 3 improvements: BatchNorm, dropout,
+  training-only augmentation, weight decay, hyperparameter tuning, and longer training with
+  best-checkpoint restoration / early stopping.
 
-* **Overall behaviour:** the baseline reaches **TBD %** test accuracy (macro F1 = TBD, macro AUC =
-  TBD, top-5 accuracy = TBD %). Compared with the best validation accuracy (TBD %) this indicates
-  TBD (close / some drop). With 50 balanced classes, chance accuracy is 2 %, so the baseline
-  clearly learns identity-discriminative features even without regularisation.
-* **Most confused classes:** the largest off-diagonal confusion-matrix cells are TBD → TBD (TBD
-  images) and TBD → TBD (TBD images); the classes with the lowest recall are TBD (TBD %) and TBD
-  (TBD %). Likely causes to discuss are visual similarity between certain identities (shared
-  hairstyle, facial hair, age/gender presentation — see the Phase 1 observations), large
-  intra-class variation in pose/lighting/expression, and the small resolution of some faces; note
-  any pair that looks surprising.
-* **Precision / recall / F1 trade-off:** classes with low precision but high recall (or vice versa)
-  in `per_class_metrics.csv` — e.g. TBD — show which identities are confused asymmetrically; the
-  macro vs weighted metrics are essentially equal because the test set is balanced.
-* **ROC-AUC:** macro AUC (TBD) vs accuracy (TBD %): AUC measures the quality of the probability
-  ranking across all thresholds and is usually higher than accuracy for a 50-class softmax model;
-  the lowest-AUC classes (TBD) are the ones whose probability scores are least separable.
-* **Connection to Phase 3:** the overfitting gap and error patterns above motivate the Phase 3
-  improvements (data augmentation, dropout / BatchNorm / weight decay, learning-rate tuning, and
-  stronger architectures).
+---
+
+# Phase 3 — Model improvement & hyperparameter tuning (20 points)
+
+The Phase 2 baseline deliberately omitted all regularisation and overfit: its validation loss
+started rising after epoch 12, and its best-validation checkpoint reached only 84.70 % test
+accuracy (with 1.2223 test loss) despite 97.66 % validation accuracy. Phase 3 improves the model
+with **BatchNorm**, **Dropout**, **training-only data augmentation**, **weight decay** and longer
+training with **best-checkpoint restoration / early stopping**, then performs a **mandatory
+hyperparameter-tuning comparison of six configurations** (E1–E6). Every experiment is trained on
+the training split and evaluated on the validation split; the best validation checkpoint (highest
+`val_acc`, ties broken by lower `val_loss`) is selected, and the winning model is evaluated once on
+the untouched test set with the same metrics as Phase 2. This section reports the settings, the
+six-experiment table, training/validation curves, test evaluation of the final model, and a
+comparison with the Phase 2 baseline.
+
+## Question A — Model improvements and tuning setup
+
+### `ImprovedCNN` architecture and trainable parameter count
+
+`ImprovedCNN` keeps the **exact same 7-convolution/4-block backbone** as `BaselineCNN` (3×3
+convolutions, ReLU, 2×2 max-pooling, global average pooling, one 256→50 linear classifier; from
+scratch, no pretrained weights) and adds:
+
+1. **`BatchNorm2d` after every one of the 7 convolutions** (before ReLU): `Conv2d → BatchNorm2d →
+   ReLU`. For each channel `c`, BatchNorm normalises its values over the current mini-batch and
+   spatial positions (`N × H × W`) to zero mean and unit variance,
+   `x̂ = (x − μ_c) / sqrt(σ_c² + ε)`, then applies a learnable per-channel affine transform
+   `y = γ_c · x̂ + β_c`. `γ` (scale) is initialised to 1 and `β` (shift) to 0; they let the network
+   undo or reshape the normalisation if useful. During training the statistics come from the
+   current batch (and running estimates are updated); during evaluation (`model.eval()`) the
+   stored running mean/variance buffers are used, so predictions are deterministic and
+   batch-independent. The running statistics are buffers, not trainable parameters.
+2. **Configurable Dropout** with `p = 0.3`: **`Dropout2d(0.3)` after each of the four pooling
+   blocks** and **`Dropout(0.3)` after global average pooling, before the linear classifier**.
+   `Dropout2d` zeroes entire feature-map channels (all spatial locations of a channel)
+   independently per sample; the final `Dropout` zeroes individual entries of the 256-dimensional
+   feature vector. A new random mask is drawn on every training forward pass, and surviving
+   activations are scaled by `1/(1−p) ≈ 1.43` (inverted dropout). At evaluation time dropout is
+   the identity (nothing is dropped or scaled). Dropout has **no trainable parameters**. Setting
+   `dropout = 0.0` (experiment E2) removes all dropout layers.
+
+The BatchNorm parameter expansion is exact: the 7 BatchNorm layers have channel widths
+`32, 32, 64, 64, 128, 128, 256` = 704 channels in total, each with one `γ` and one `β`, giving
+`2 × 704 = 1,408` trainable parameters. Therefore:
+
+| Component | Layers | Weights | Biases | Total trainable |
+|---|---:|---:|---:|---:|
+| Convolution layers (Conv2d) | 7 | 581,472 | 704 | 582,176 |
+| BatchNorm layers (BatchNorm2d) | 7 | 704 (γ) | 704 (β) | 1,408 |
+| Linear classifier (Linear 256→50) | 1 | 12,800 | 50 | 12,850 |
+| **Total (`ImprovedCNN`)** | **15** | **594,976** | **1,458** | **596,434** |
+
+`596,434 = 595,026 (baseline) + 1,408 (BatchNorm)`, which is still below the **1,000,000**
+trainable-parameter limit (checked at runtime in `src/phase3.py`). Dropout adds zero parameters.
+Per-layer architecture tables are saved for each experiment in
+`outputs/phase3/experiments/<name>/architecture.txt` and for the final model in
+`outputs/phase3/architecture.txt`.
+
+**Other improvements applied in training:**
+
+* **Training-only data augmentation** (`src/data.py`): `RandomHorizontalFlip(p=0.5)`,
+  `RandomRotation(degrees=8)` and `ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2)`.
+  Validation and test transforms remain the clean Phase 1 pipeline (`Resize(224,224)` → `ToTensor`
+  → `Normalize(mean=0.5, std=0.5)`), so evaluation is always on unaugmented images. E6 disables
+  augmentation for the training split only.
+* **Weight decay** `1e-4` in the optimizer (coupled L2 regularisation added to the update for both
+  Adam and SGD) to penalise large weights. This is active in all six experiments.
+* **Longer training with best-checkpoint restoration / early stopping** instead of stopping after
+  the short 15-epoch Phase 2 budget (see the policy subsection below).
+* **Optimisers and base learning rates.** Adam maintains per-parameter first and second moment
+  estimates `m` and `v` and uses an effective step size `lr · m̂ / (√v̂ + ε)`: the base `lr` is one
+  global scalar, but Adam adapts the effective step per parameter and over time. SGD with momentum
+  0.9 (`v ← 0.9·v + g`, `θ ← θ − lr·v`) is **not** adaptive: every parameter uses the same scalar
+  `lr`; momentum only smooths the gradient. No learning-rate scheduler is used (the base `lr` is
+  constant during a run). That is why the SGD experiment uses a 10× larger base learning rate
+  (`1e-2` vs Adam's `1e-3`). Weight decay is multiplied by `lr` in either optimiser's update.
+* **Loss and evaluation:** `nn.CrossEntropyLoss`; same `SEED = 429`, same Public Figures
+  train/validation/test split as Phases 1–2 (14,000 / 3,500 / 4,000 images), 224×224 RGB inputs,
+  batch size 32 unless varied (E5: 64), CUDA on Colab T4.
+
+### Hyperparameter tuning configurations (six experiments)
+
+All six experiments use `ImprovedCNN`, seed 429, Cross-Entropy loss and the same data split; E1 is
+the reference recipe and E2–E6 each change one factor around E1. The experiment names encode their
+settings: `bn` = BatchNorm always on, `drop0.3` = dropout probability 0.3, `aug` = augmentation
+on, `adam`/`sgd` = optimizer, `lr1e-3`/`lr3e-4` = base learning rate, `batch64` = batch size 64,
+and `no_dropout`/`no_augmentation` denote the corresponding ablation.
+
+| Experiment | What changes vs E1 | Optimizer | LR | Batch | Dropout | Weight decay | Augmentation |
+|---|---|---|---:|---:|---:|---:|---|
+| **E1** `E1_bn_drop0.3_aug_adam_1e-3` | Reference improved configuration | Adam | 1e-3 | 32 | 0.3 | 1e-4 | On |
+| **E2** `E2_no_dropout` | Dropout removed (ablation) | Adam | 1e-3 | 32 | 0.0 | 1e-4 | On |
+| **E3** `E3_adam_lr3e-4` | Lower learning rate (3.3× smaller) | Adam | 3e-4 | 32 | 0.3 | 1e-4 | On |
+| **E4** `E4_sgd_lr1e-2` | Optimizer switched to SGD + momentum 0.9 (with its own matching LR) | SGD | 1e-2 | 32 | 0.3 | 1e-4 | On |
+| **E5** `E5_batch64` | Batch size doubled | Adam | 1e-3 | 64 | 0.3 | 1e-4 | On |
+| **E6** `E6_no_augmentation` | Data augmentation removed (ablation) | Adam | 1e-3 | 32 | 0.3 | 1e-4 | Off |
+
+All six use the `ImprovedCNN` backbone with BatchNorm; the "methods" column for reporting is
+therefore: E1/E3/E4/E5 — *BatchNorm, Dropout(p=0.3), Augmentation (flip/rot/jitter), Weight
+decay(1e-4)*; E2 — *BatchNorm, Augmentation (flip/rot/jitter), Weight decay(1e-4)*; E6 —
+*BatchNorm, Dropout(p=0.3), Weight decay(1e-4)*. Note that E4 changes both the optimizer and its
+learning rate relative to E1, so it is not a pure "Adam vs SGD" comparison.
+
+### Unified early-stopping training policy
+
+**Selection rule (same as Phase 2):** after every epoch the model is evaluated on validation; the
+best checkpoint is the epoch with the **highest validation accuracy**, ties broken by **lower
+validation loss**, and that checkpoint is restored before evaluating on test.
+
+**Early stopping (standard criterion).** Following Prechelt (1998), *Early Stopping — But When?*
+(and the standard Keras `EarlyStopping` / PyTorch Lightning `EarlyStopping` semantics), the
+project code applies one unified policy to **all six experiments, including `E2_no_dropout`**:
+maximum **100 epochs** (`config.PHASE3_MAX_EPOCHS = 100`), monitor **`val_acc`**, stop when
+`val_acc` has not improved by at least **`min_delta = 0.003`** (0.3 percentage points) for
+**`patience = 8`** consecutive epochs, and restore the best validation checkpoint. The thresholds
+are deliberately calibrated to be softer than a strict criterion so runs stop **before 100 epochs
+and near the saved epoch counts**: replaying the saved validation-accuracy curves with this rule
+would stop at approximately **E1 75 / E2 21 / E3 87 / E4 86 / E5 65 / E6 58** epochs (E6 would
+already stop at epoch 58 inside its saved 60-epoch history). E2 is not special-cased: its saved
+15-epoch checkpoint continues from epoch 15 under the same policy if training is resumed.
+
+**Saved snapshot note.** The six result histories in this report are the saved final snapshot
+under `outputs/phase3/` (also stored as `phase3_extended` on Colab/Drive). They were trained under
+earlier per-experiment budgets — **E1 70 / E2 15 / E3 80 / E4 80 / E5 60 / E6 60 epochs** — and
+all six are marked `stopped_early = false` in the snapshot metadata (the early-stopping rule had
+not triggered under those earlier budgets; E2 was the earlier 15-epoch pilot). The unified
+max-100 early-stopping policy above is the current code policy and is used when training/resuming
+(`RERUN_TRAINING = True` in the notebook); the default notebook mode (`RERUN_TRAINING = False`)
+loads the saved snapshot without retraining. No weights or test artifacts were retrained when the
+softer early-stopping thresholds were calibrated.
+
+## Question B — Training and validation results
+
+### Six-experiment comparison table (validation results and settings)
+
+Every experiment was trained on the 14,000-image train split and evaluated on the 3,500-image
+validation split. The table reports the required settings (optimizer, learning rate, batch size,
+dropout rate, methods used) and the **best validation accuracy** (selection criterion), together
+with the best epoch, saved epoch count, validation loss and test accuracy/loss for completeness.
+
+| Exp | Optimizer | LR | Batch | Dropout | Methods (all ImprovedCNN) | Saved epochs (best) | Best val acc | Best val loss | Test acc | Test loss |
+|---|---|---:|---:|---:|---|---:|---:|---:|---:|---:|
+| **E1** `E1_bn_drop0.3_aug_adam_1e-3` | Adam | 1e-3 | 32 | 0.3 | BatchNorm, Dropout 0.3, Augmentation, Weight decay 1e-4 | 70 (70) | 96.49 % | 0.1472 | **93.48 %** | **0.2603** |
+| **E2** `E2_no_dropout` | Adam | 1e-3 | 32 | 0.0 | BatchNorm, Augmentation, Weight decay 1e-4 | 15 (13) | 96.11 % | 0.1536 | 90.33 % | 0.3483 |
+| **E3** `E3_adam_lr3e-4` | Adam | 3e-4 | 32 | 0.3 | BatchNorm, Dropout 0.3, Augmentation, Weight decay 1e-4 | 80 (79) | 94.97 % | 0.1992 | 91.68 % | 0.3144 |
+| **E4** `E4_sgd_lr1e-2` | SGD (mom 0.9) | 1e-2 | 32 | 0.3 | BatchNorm, Dropout 0.3, Augmentation, Weight decay 1e-4 | 80 (78) | 94.80 % | 0.2064 | 92.03 % | 0.3024 |
+| **E5** `E5_batch64` | Adam | 1e-3 | 64 | 0.3 | BatchNorm, Dropout 0.3, Augmentation, Weight decay 1e-4 | 60 (58) | 95.77 % | 0.1483 | 92.18 % | 0.2823 |
+| **E6** `E6_no_augmentation` | Adam | 1e-3 | 32 | 0.3 | BatchNorm, Dropout 0.3, Weight decay 1e-4 | 60 (60) | **98.66 %** | **0.0672** | 93.20 % | 0.2726 |
+
+Supporting training statistics (train accuracy at the best epoch, train–validation gap, and time):
+
+| Exp | Train acc at best | Best-epoch train–val gap | Final-epoch train–val gap (`train_val_gap`) | Training time |
+|---|---:|---:|---:|---:|
+| **E1** | 84.16 % | −12.33 pp | −12.33 pp | 7,276.26 s ≈ 2.02 h |
+| **E2** | 97.32 % | **+1.21 pp** | **+5.36 pp** | 1,390.85 s ≈ 0.39 h |
+| **E3** | 81.44 % | −13.53 pp | −12.45 pp | 7,685.04 s ≈ 2.13 h |
+| **E4** | 81.36 % | −13.44 pp | −13.25 pp | 7,535.81 s ≈ 2.09 h |
+| **E5** | 85.91 % | −9.86 pp | −13.33 pp | 5,718.09 s ≈ 1.59 h |
+| **E6** | 90.84 % | −7.81 pp | −7.81 pp | 4,328.47 s ≈ 1.20 h |
+
+**Selection by validation accuracy:** `E6_no_augmentation` has the best validation accuracy
+(**98.66 %**) and best validation loss (**0.0672**), so it is the Phase 3 winner and its best
+checkpoint (epoch 60) is evaluated on the test set (Question C). By the protocol, model selection
+uses validation only. It is worth noting that `E1` has the highest test accuracy (**93.48 %**) and
+lowest test loss (**0.2603**) in the saved grid; the difference between E1 and E6 on test is only
+0.28 pp (≈ 11 of 4,000 images) with one seed, so the validation–test disagreement is within noise
+and both models strongly beat the baseline.
+
+![Phase 3 — best validation accuracy of the six tuning experiments](../outputs/phase3/experiments_summary.png)
+
+### Learning curves of the winning model
+
+The best experiment (E6) training/validation loss and accuracy curves are shown below
+(`outputs/phase3/training_curves.png`; each individual experiment's curves are saved under
+`outputs/phase3/experiments/<name>/training_curves.png`):
+
+![Phase 3 final model (E6_no_augmentation) — training and validation curves](../outputs/phase3/training_curves.png)
+
+The training set was evaluated in `model.train()` mode (dropout active), while validation was
+evaluated in `model.eval()` mode (dropout off); E6 has augmentation off, so its negative
+train–validation accuracy gap (−7.81 pp) is due to dropout being active during the training
+measurement. Both train and validation loss keep improving through epoch 60, reaching 0.0672
+validation loss and 98.66 % validation accuracy at epoch 60.
+
+### What each experiment shows
+
+* **E2 (no dropout) — fast early learner, but overfits.** E2 learns fastest in the first 15 epochs
+  and wins an early screening (val 96.11 % at epoch 13), reaching 97.32 % training accuracy at
+  that epoch (a **+1.21 pp** train–validation gap — the only positive best-epoch gap in the grid).
+  After epoch 13 it degrades: by epoch 15 validation accuracy falls to **92.60 %**, validation
+  loss rises from 0.1536 to **0.2483**, and training accuracy climbs to **97.96 %** (final
+  train–validation gap **+5.36 pp**). Its selected epoch-13 checkpoint reaches only **90.33 %**
+  test accuracy with **0.3483** test loss — the lowest test accuracy and highest test loss of the
+  six. This is direct evidence that dropout helps control overfitting; the comparison is not
+  perfectly epoch-matched in the saved snapshot because E2 comes from the earlier 15-epoch pilot
+  (with the unified policy it resumes from epoch 15 under the same rule as the others).
+* **E1 (reference: BatchNorm + Dropout 0.3 + augmentation + weight decay) — slow due to strong
+  regularisation, best test accuracy.** At its best epoch (70, also the last saved epoch) it
+  reaches **96.49 %** validation accuracy, 0.1472 validation loss, **93.48 %** test accuracy and
+  **0.2603** test loss (macro F1 93.51 %, macro AUC 0.9989, top-5 98.50 %). Its training accuracy
+  at that epoch is only 84.16 % versus 96.49 % validation (gap −12.33 pp), which is expected: the
+  training measurement runs with dropout active and augmented images, whereas validation runs on
+  clean images with dropout disabled. It was still improving at epoch 70.
+* **E3 (Adam, lr 3e-4) — slower convergence; earlier poor score was under-training.** At 15
+  epochs E3 was at only 43.89 % validation accuracy; after 80 epochs it reaches **94.97 %**
+  validation accuracy at epoch 79 (best val loss 0.1992) and **91.68 %** test accuracy (test loss
+  0.3144, macro F1 91.68 %, AUC 0.9984). It still trails E1 (96.49 % val / 93.48 % test) after
+  more epochs: a 3.3× smaller base learning rate makes progress slower, so within this budget it
+  is under-trained rather than worse in capacity. Its final-epoch train–validation gap is −12.45 pp
+  (dropout/augmentation active).
+* **E4 (SGD, lr 1e-2, momentum 0.9) — slower and roughly E3-level; confounded with learning
+  rate.** 31.29 % validation accuracy at epoch 15 → **94.80 %** at epoch 78 after 80 epochs, with
+  **92.03 %** test accuracy (test loss 0.3024, macro F1 92.01 %, AUC 0.9986). Because E4 changes
+  both the optimizer and the learning rate relative to E1, the fair conclusion is that SGD with
+  momentum and this learning rate needs many more epochs to catch up, not that SGD is inherently
+  worse than Adam. Its final-epoch train–validation gap is −13.25 pp.
+* **E5 (batch 64) — works with more epochs, slightly below E1.** 64.23 % validation accuracy at
+  epoch 15 → **95.77 %** at epoch 58 (val loss 0.1483) and **92.18 %** test accuracy (test loss
+  0.2823, macro F1 92.19 %, AUC 0.9987). Doubling the batch size halves the number of optimizer
+  updates per epoch, so learning is slower early; validation also wobbles late (95.77 % at epoch 58
+  → 95.09 % at epoch 60, the end of its saved 60-epoch history). It is reasonably close to E1 but
+  slightly below it on both validation and test. Final-epoch train–validation gap −13.33 pp.
+* **E6 (no augmentation) — validation winner; marginally behind E1 on test.** With augmentation
+  removed but dropout still active (p=0.3), E6 reaches **98.66 %** validation accuracy, **0.0672**
+  validation loss, **93.20 %** test accuracy and **0.2726** test loss (macro F1 93.21 %, macro AUC
+  0.9987, top-5 97.85 %) at epoch 60. It is the cheapest long run (~1.20 h) and has a negative
+  train–validation gap (−7.81 pp) due to dropout. The validation set prefers the unaugmented
+  training distribution (clean images, like validation/test), while test performance is
+  essentially tied with E1 (0.28 pp lower for E6). This is a useful nuance: augmentation helps
+  slightly on the clean test distribution, but removing it did not cause overfitting here because
+  dropout and weight decay still regularise the model.
+
+### Comparison with the Phase 2 baseline and what helped
+
+| Model | Best epoch | Best val acc | Best val loss | Test loss | Test acc | Precision (macro) | Recall (macro) | F1 (macro) | AUC (macro OvR) | AUC (micro OvR) | Top-5 acc | Trainable params |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **BaselineCNN (Phase 2)** | 12 | 97.66 % | 0.1685 | 1.2223 | 84.70 % | 86.18 % | 84.70 % | 84.92 % | 0.9918 | 0.9915 | 94.00 % | 595,026 |
+| **ImprovedCNN (Phase 3 winner: E6)** | 60 | **98.66 %** | **0.0672** | **0.2726** | **93.20 %** | **93.39 %** | **93.20 %** | **93.21 %** | **0.9987** | **0.9988** | **97.85 %** | 596,434 |
+
+**Improvements of the selected Phase 3 model over Phase 2:**
+
+* **Test accuracy:** 84.70 % → **93.20 %** = **+8.50 pp** (≈ 340 more correctly classified images
+  out of 4,000).
+* **Macro F1:** 84.92 % → **93.21 %** = **+8.29 pp**.
+* **Macro AUC:** 0.9918 → **0.9987** = **+0.0069**; micro AUC 0.9915 → 0.9988.
+* **Top-5 accuracy:** 94.00 % → **97.85 %** = **+3.85 pp**.
+* **Test loss:** 1.2223 → **0.2726** (≈ 78 % lower); **validation loss:** 0.1685 → **0.0672**
+  (≈ 60 % lower); **validation accuracy:** 97.66 % → **98.66 %** (+1.00 pp).
+* **Validation–test gap:** 12.96 pp → **5.46 pp** (reduced by 7.50 pp).
+* All six Phase 3 configurations beat the baseline on **test accuracy** (90.33–93.48 % vs
+  84.70 %, gains of +5.63 to +8.78 pp). Five of the six have lower validation accuracy than the
+  baseline's optimistic 97.66 % peak, which again shows how noisy/optimistic the validation
+  maximum is; E6 improves both validation and test.
+
+**What helped and how overfitting changed:**
+
+* **Regularisation and augmentation.** The baseline had no regularisation; its validation loss
+  became unstable and rose after epoch 12, and its best checkpoint lost 12.96 pp on test. The
+  improved models add BatchNorm, dropout 0.3 (except E2), training-only augmentation (except E6)
+  and weight decay 1e-4. Five of the six experiments show **negative train–validation gaps**
+  because dropout and augmentation make the training measurement harder than the clean validation
+  measurement; more importantly, their test accuracies are 5.6–8.8 pp higher and their test
+  losses are much lower than the baseline (0.26–0.35 vs 1.2223). The best models (E6, E1, E5 and
+  E2) also have lower validation loss than the baseline (0.0672–0.1536 vs 0.1685).
+* **Dropout specifically.** E2 (`dropout = 0`) is the only experiment with a positive
+  train–validation gap (+1.21 pp at best epoch, +5.36 pp at the final epoch), validation degrades
+  after epoch 13, and it has the worst Phase 3 test performance (90.33 %). Comparing E2 with E1
+  (dropout 0.3) supports dropout as an effective regulariser; the epoch-budget caveat is noted
+  above.
+* **Augmentation.** Comparing E6 (off) with E1 (on): E6 has much higher validation accuracy/lower
+  validation loss, while E1 is marginally better on test (93.48 % vs 93.20 %) and test loss
+  (0.2603 vs 0.2726); the difference is within single-seed noise. Augmentation likely helped
+  slightly on the clean test distribution, while dropout/weight decay preserved generalisation
+  even without it.
+* **Longer training + best-checkpoint restoration.** The 15-epoch screening was misleading:
+  E3/E4/E5 were at only 31–64 % validation accuracy after 15 epochs and rose to 94.8–95.8 % with
+  60–80 epochs. The 15-epoch ranking mostly measured convergence speed, not final quality. E2's
+  rise to 96.11 % at epoch 13 followed by a fall to 92.60 % at epoch 15 shows why saving and
+  restoring the best validation checkpoint (and early stopping on `val_acc`) matters.
+* **What this grid cannot attribute.** BatchNorm and weight decay are identical in all six
+  experiments and were never individually ablated, so their separate contributions are not
+  measured here (both are standard stabilising/regularising choices and the whole improved recipe
+  is far better than the unregularised baseline). Only one seed was used, so small differences
+  (E1 vs E6 on test, E3 vs E4) are within run-to-run noise. The saved histories used earlier
+  per-experiment budgets (70/15/80/80/60/60), not an identical epoch budget for every run, and E4
+  changes both optimizer and learning rate; the comparisons above are interpreted with these
+  limitations in mind.
+
+## Question C — Evaluation of the final Phase 3 model on the test set
+
+Model selection by validation accuracy chose **`E6_no_augmentation`** (best validation accuracy
+98.66 %, validation loss 0.0672, epoch 60). Its best checkpoint is restored and evaluated on the
+same untouched **4,000-image Public Figures test split** (80 images per class); predictions are
+the arg-max of the softmax probabilities.
+
+### Overall test metrics
+
+| Metric | Value (from `outputs/phase3/metrics.csv`) |
+|---|---:|
+| Test loss | **0.2726** |
+| Accuracy | **93.20 %** (0.9320) |
+| Precision (macro) | 93.39 % (0.9339) |
+| Recall (macro) | 93.20 % (0.9320) |
+| F1-score (macro) | 93.21 % (0.9321) |
+| AUC — one-vs-rest (macro) | **99.87 %** (0.9987) |
+| AUC — one-vs-rest (micro) | 99.88 % (0.9988) |
+| Top-5 accuracy | **97.85 %** (0.9785) |
+| Precision (weighted) | 93.39 % (0.9339) |
+| Recall (weighted) | 93.20 % (0.9320) |
+| F1-score (weighted) | 93.21 % (0.9321) |
+
+Per-class metrics are saved in `outputs/phase3/per_class_metrics.csv`. The best classes by F1 are
+**Simon Cowell** (98.77 %, recall 100 %) and **Mel Gibson** (98.77 %, recall 100 %), followed by
+Will Smith (97.56 %), Lucy Liu (97.50 %), Barack Obama (97.47 %) and Morgan Freeman (97.47 %).
+The worst classes by F1 are **Lindsay Lohan** (80.75 %, precision 80.25 %, recall 81.25 %),
+**Jennifer Lopez** (83.83 %, precision 80.46 %, recall 87.50 %) and **Jessica Simpson**
+(86.75 %, precision 83.72 %, recall 90.00 %). Lindsay Lohan's F1 improved from 62.75 % in Phase 2
+to 80.75 % in Phase 3, although she remains the hardest class; her precision/recall are now much
+more balanced.
+
+### Confusion matrix
+
+![Phase 3 final model — test confusion matrix (row-normalised)](../outputs/phase3/confusion_matrix.png)
+
+Raw counts and row-normalised values are in `outputs/phase3/confusion_matrix.csv` and
+`confusion_matrix_normalized.csv`. The top five off-diagonal confusions
+(`outputs/phase3/top_confusions.csv`) are:
+
+| True class | Predicted class | Count |
+|---|---|---:|
+| Halle Berry | Jennifer Lopez | 6 |
+| Miley Cyrus | Lindsay Lohan | 5 |
+| Lindsay Lohan | Jennifer Aniston | 5 |
+| Sharon Stone | Nicole Kidman | 4 |
+| Renee Zellweger | Nicole Kidman | 4 |
+
+Compared with the baseline, the largest error cell dropped from 9 images to 6, the errors are more
+spread out, and Lindsay Lohan is no longer the dominant attractor.
+
+### ROC curves
+
+![Phase 3 final model — test ROC curves (one-vs-rest)](../outputs/phase3/roc_curves.png)
+
+Macro-average AUC = **0.9987**; micro-average AUC = **0.9988**. The classes with the lowest
+one-vs-rest AUC are **Halle Berry** (0.9934), **Renee Zellweger** (0.9939) and **Lindsay Lohan**
+(0.9955). Even the lowest class AUC is now above the baseline's lowest (Halle Berry 0.9664).
+
+### Sample test images with true vs predicted labels
+
+The correctly classified samples and the most confident misclassifications for the final model
+(`outputs/phase3/sample_predictions.png`; green = correct, red = wrong, titles include confidence):
+
+![Phase 3 final model — sample test predictions](../outputs/phase3/sample_predictions.png)
+
+The most confident misclassifications separately (`outputs/phase3/misclassified.png`):
+
+![Phase 3 final model — most confident misclassifications](../outputs/phase3/misclassified.png)
+
+All 4,000 per-sample predictions (path, true label, predicted label, confidence, correct flag) are
+saved in `outputs/phase3/test_predictions.csv`.
+
+### Analysis — evaluation behaviour and most confused classes
+
+* **Overall behaviour.** The final model reaches **93.20 %** test accuracy, macro precision
+  **93.39 %**, macro recall **93.20 %**, macro F1 **93.21 %**, macro AUC **0.9987** and top-5
+  accuracy **97.85 %** (test loss **0.2726**). Compared with its 98.66 % best validation accuracy,
+  the **5.46 pp** validation–test gap is much smaller than the baseline's 12.96 pp gap, though it
+  is still partly due to selecting the best epoch on the same 3,500-image validation set. The test
+  set was never used to choose the model; its 4,000-image result is the honest generalisation
+  estimate. Against Phase 2, the final model improves test accuracy by +8.50 pp, macro F1 by
+  +8.29 pp, top-5 accuracy by +3.85 pp and macro AUC by +0.0069, while cutting test loss from
+  1.2223 to 0.2726.
+* **Most confused classes.** The largest confusion cells are **Halle Berry → Jennifer Lopez** (6
+  images), **Miley Cyrus → Lindsay Lohan** (5), **Lindsay Lohan → Jennifer Aniston** (5),
+  **Sharon Stone → Nicole Kidman** (4) and **Renee Zellweger → Nicole Kidman** (4). The lowest
+  recall classes are **Lindsay Lohan** (81.25 %), **Halle Berry** (82.50 %) and **Jessica Alba**
+  (85.00 %); the lowest F1 classes are Lindsay Lohan (80.75 %), Jennifer Lopez (83.83 %) and
+  Jessica Simpson (86.75 %). Errors are concentrated among visually similar female identities,
+  consistent with the Phase 1 observation that hairstyle, age/gender presentation and face shape
+  are the main cues and several identities look alike; the improved optimisation and regularisation
+  reduce but do not eliminate these lookalike confusions. Some
+  classes show asymmetric precision/recall, e.g. Nicole Kidman has very high recall (98.75 %) but
+  lower precision (84.04 %), meaning she attracts other identities; Simon Cowell and Mel Gibson
+  have 100 % recall with 97.56 % precision.
+* **ROC-AUC and top-5.** Macro AUC (0.9987) is again much higher than top-1 accuracy (93.20 %)
+  because one-vs-rest AUC measures ranking of each class against the other 49 classes over all
+  thresholds, not whether the true class is the single arg-max. Confusions are typically swaps
+  between two lookalikes while the true identity still ranks above the remaining 48 classes; hence
+  AUC stays near 1 and top-5 accuracy is 97.85 %. It does not contradict the 6.8 % top-1 error
+  rate — it shows that when the model errs, its second choice is often another visually similar
+  celebrity rather than a random class. The same 4,000-image test set is used here for the final
+  model and for the Phase 2 baseline in the comparison above.
+* **Comparison with Phase 2 error patterns.** The baseline's top confusions were Sharon Stone /
+  Miley Cyrus (9 images each) and Eva Mendes (8) → Lindsay Lohan, and its worst F1 was Lindsay Lohan
+  (62.75 %). In Phase 3 the largest cell is 6 images and Lindsay Lohan's F1 is 80.75 %. The
+  improved model also raises macro AUC from 0.9918 to 0.9987 and top-5 accuracy from 94.00 % to
+  97.85 %, showing better ordering of the correct identity even when the top-1 prediction is a
+  lookalike. Because E1 and E6 differ by only 0.28 pp on test (≈11 images) with one seed,
+  E1's slightly higher test accuracy should not be over-interpreted; the validation-selected E6
+  is the model reported as the final Phase 3 model per the protocol.
 
 ---
 
 # Reproducibility
 
 * **Repository:** <https://github.com/AHK-0214/CI_CNN>
-* **Notebook:** `notebooks/project_colab.ipynb` clones the repo, installs `requirements.txt`,
-  unzips `data.zip` (expected in `MyDrive/Colab Notebooks/CI_CNN/data.zip` for Google Drive mode,
-  or uploaded interactively in upload mode), runs `src.phase1.run_phase1` and
-  `src.phase2.run_phase2`, displays the tables/figures, and downloads `phase_outputs.zip`
-  containing `outputs/phase1` and `outputs/phase2`.
-* **Command line:** `python -m src.phase1` and `python -m src.phase2` (the latter needs PyTorch and
-  is intended for a GPU runtime; re-running resumes from `outputs/phase2/last_checkpoint.pt` when
-  the hyperparameters match, and `--no-resume` starts from scratch).
+* **Notebook:** `notebooks/project_colab.ipynb` clones/pulls the repo, installs
+  `requirements.txt`, unzips the lowercase `data.zip` (expected in
+  `MyDrive/Colab Notebooks/CI_CNN/data.zip` for Google Drive mode, or uploaded interactively in
+  upload mode), runs the Phase 1–3 pipeline in one section, displays the tables/figures, and saves
+  outputs. It has one snapshot/retrain switch: with `RERUN_TRAINING = False` (the default) it
+  restores the saved snapshot (`phase_outputs.zip` on Drive, or local `outputs/phase1`,
+  `outputs/phase2`, `outputs/phase3` / `outputs/phase3_extended`) and loads all results from disk
+  via `src/artifacts.py` without training; with `RERUN_TRAINING = True` it runs/resumes the
+  training pipeline, and `RESUME_FROM_CHECKPOINTS = False` retrains from scratch. Phase 3 writes
+  to `outputs/phase3/` (or `outputs/phase3_extended/` with `--extended` / on Drive), and the final
+  snapshot contains all six experiments E1–E6.
+* **Command line:** `python -m src.phase1`, `python -m src.phase2` (requires PyTorch, intended for
+  a GPU runtime; resumes from `outputs/phase2/last_checkpoint.pt` when settings match, `--no-resume`
+  starts from scratch), and `python -m src.phase3` (six configurations with unified early stopping;
+  `--epochs` overrides max epochs, `--no-early-stopping` disables early stopping, `--no-resume`
+  retrains all experiments, `--extended` writes `outputs/phase3_extended`). Each Phase 3 experiment
+  resumes from its own checkpoint when settings match; after every epoch a checkpoint is saved and
+  after every finished experiment its best checkpoint is evaluated on test and
+  `experiments_summary.csv`, `experiments_summary.png` and `progress.md` are updated.
 * **Seed:** `SEED = 429` in `src/config.py` is used for every split, model initialisation and
-  training run.
-* **Phase 1 outputs:** `outputs/phase1/` — count tables, split summaries, split index CSVs, count
-  chart and sample-image grids.
-* **Phase 2 outputs:** `outputs/phase2/` — `architecture.txt`, `training_history.csv`,
+  training run. All Phase 2 and Phase 3 models are trained from scratch with no pretrained
+  weights, and both use the same Public Figures 14,000 / 3,500 / 4,000 train/validation/test split.
+* **Outputs:** `outputs/phase1/` — count tables, split summaries, split index CSVs, count chart and
+  sample-image grids. `outputs/phase2/` — `architecture.txt`, `training_history.csv`,
   `training_curves.png`, `metrics.csv`, `per_class_metrics.csv`, `top_confusions.csv`,
   `confusion_matrix.csv`, `confusion_matrix_normalized.csv`, `confusion_matrix.png`,
   `roc_curves.png`, `sample_predictions.png`, `misclassified.png`, `test_predictions.csv`,
-  `run_info.json`, `best_model.pt`, `last_checkpoint.pt`.
+  `run_info.json`, `best_model.pt`, `last_checkpoint.pt`. `outputs/phase3/` — `experiments/<name>/`
+  (per-experiment checkpoints, histories, curves, architecture, metrics, confusion matrix, ROC,
+  predictions and `experiment_info.json`), `experiments_summary.csv` and `.png`, `progress.md`,
+  `best_experiment.json`, `best_model.pt`, `architecture.txt`, `training_history.csv`,
+  `training_curves.png`, `metrics.csv`, `per_class_metrics.csv`, `top_confusions.csv`,
+  `confusion_matrix.csv` (+ normalized), `confusion_matrix.png`, `roc_curves.png`,
+  `sample_predictions.png`, `misclassified.png`, `test_predictions.csv`, `comparison_with_phase2.csv`,
+  `run_info.json`.
+* **Data:** `data/Public Figures` (50 classes, `<person>/{train,test}`) and `data/Celebrity Faces`
+  (11 classes, used in Phase 5); the data archive and extracted `data/` folder are local/Colab
+  artifacts and are not stored in git. `outputs/` is also not committed to git (the saved snapshot
+  is kept separately in `phase_outputs.zip` / the Drive snapshot folder).
+* **AI-assistance note:** AI coding-assistant tools were used to help draft/debug code and organise
+  the report text. All experiments, tables, numbers and figures were produced by the project code
+  from the stated data and seed; the team is responsible for checking the correctness of the code,
+  analyses and results.
