@@ -10,13 +10,15 @@ What this phase does (matching the assignment):
   - **data augmentation** for training only (horizontal flip, ±8° rotation,
     mild colour jitter) -- validation/test transforms stay unchanged;
   - **weight decay** in the optimizer.
-* Runs a **hyperparameter-tuning grid** (defined in ``config.PHASE3_EXPERIMENTS``)
-  in which optimizer, learning rate, batch size, dropout rate, weight decay and
-  augmentation are varied one factor at a time around a reference improved
-  configuration.  Every experiment is trained on the Public Figures train split
-  and evaluated on the validation split after every epoch; results are collected
-  in ``experiments_summary.csv`` and the best validation accuracy wins (ties
-  broken by lower validation loss).
+* Runs a **hyperparameter-tuning comparison** of five improved configurations
+  (``config.PHASE3_EXPERIMENTS`` / ``config.PHASE3_TUNING_EXPERIMENTS``), each
+  with its own epoch budget (``config.PHASE3_TUNING_EPOCHS``: E1 70, E3 80,
+  E4 80, E5 60, E6 60; 350 epochs total).  Optimizer, learning rate, batch
+  size, dropout rate, weight decay and augmentation are varied one factor at a
+  time around a reference improved configuration.  Every experiment is trained
+  on the Public Figures train split and evaluated on the validation split after
+  every epoch; results are collected in ``experiments_summary.csv`` and the
+  best validation accuracy wins (ties broken by lower validation loss).
 * Evaluates the **best experiment's best checkpoint** on the untouched test set
   with the same metrics as Phase 2 (Accuracy, Precision, Recall, F1, AUC,
   confusion matrix, ROC curves, sample predictions) and produces a direct
@@ -48,18 +50,12 @@ Run as a script::
 
     python -m src.phase3
 
-Extended run (``python -m src.phase3 --extended`` or the Phase 3B cells of
-``notebooks/project_colab.ipynb``): in the 15-epoch grid, ``E2_no_dropout``
-converged at epoch 13 (best val acc 96.11%, then declined), while the other
-five experiments were still improving at epoch 15.  Each experiment gets its
-own epoch budget in ``config.PHASE3_EXTENDED_EPOCHS`` (E1 70, E3 80, E4 80,
-E5 60, E6 60).  The extended run trains only those five
-(``config.PHASE3_EXTENDED_EXPERIMENTS``), writes to
-``outputs/phase3_extended/`` and -- when previous checkpoints from
-``outputs/phase3/`` (or an earlier extended run) are present -- resumes each
-experiment from its last saved epoch instead of restarting.  In the completed
-run ``E6_no_augmentation`` had the best validation accuracy (98.66%, test
-93.20%); ``E1`` had the highest test accuracy (93.48%).
+The single tuning stage trains the five configurations with their per-experiment
+budgets (``config.PHASE3_TUNING_EPOCHS``).  In the completed run
+``E6_no_augmentation`` had the best validation accuracy (98.66%, test 93.20%);
+``E1`` had the highest test accuracy (93.48%).  ``--extended`` is kept as an
+alias that writes outputs to ``outputs/phase3_extended/`` (the same five
+experiments and budgets).
 
 Results are also written incrementally: after every epoch the checkpoint is
 saved, and after every finished experiment its best checkpoint is evaluated on
@@ -67,9 +63,6 @@ the test set (artifacts inside ``experiments/<name>/``) and the shared
 ``experiments_summary.csv`` / ``experiments_summary.png`` / ``progress.md``
 are updated, so an interrupted run (e.g. Colab GPU limit) keeps all completed
 experiments.
-
-All code is shared with the main run; only the experiment list, epoch budgets,
-output directory and comparison label change.
 """
 from __future__ import annotations
 
@@ -280,7 +273,7 @@ def load_phase2_reference():
 
 
 def load_phase3_reference(out_dir=None):
-    """Load the original (15-epoch) Phase 3 results if they exist on disk."""
+    """Load a previous Phase 3 results directory if it exists on disk."""
     return _load_reference(config.PHASE3_OUTPUT_DIR if out_dir is None else out_dir)
 
 
@@ -444,12 +437,13 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     CNN on the Public Figures test set.
 
     Parameters default to :mod:`src.config` (``PHASE3_EPOCHS``,
-    ``PHASE3_EXPERIMENTS``).  Each experiment has its own checkpoint under
-    ``<output_dir>/experiments/<name>/`` and is resumed automatically when
-    ``resume=True`` and the configuration matches; pass ``resume=False`` to
-    retrain every experiment from scratch.
+    ``PHASE3_TUNING_EXPERIMENTS``: the five tuning configurations with their
+    per-experiment epoch budgets).  Each experiment has its own checkpoint
+    under ``<output_dir>/experiments/<name>/`` and is resumed automatically
+    when ``resume=True`` and the configuration matches; pass ``resume=False``
+    to retrain every experiment from scratch.
 
-    An experiment dict may carry its own ``"epochs"`` key (used by the extended
+    An experiment dict may carry its own ``"epochs"`` key (used by the tuning
     experiment list to give each experiment its own budget); otherwise
     ``epochs`` (default ``config.PHASE3_EPOCHS``) is used.  Passing ``epochs``
     explicitly overrides the per-experiment budgets.
@@ -459,14 +453,13 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     ``experiments_summary.csv`` / ``experiments_summary.png`` / ``progress.md``
     are updated, so results of completed experiments survive an interrupted run.
 
-    Extra keyword arguments (used by the extended run):
+    Extra keyword arguments:
 
     * ``output_dir`` -- where to write outputs (default ``config.PHASE3_OUTPUT_DIR``).
-    * ``resume_from`` -- earlier Phase 3 output directory whose per-experiment
-      checkpoints are copied in first when the destination has none, so the
-      run continues from the previous epoch budget instead of restarting.
-    * ``run_label`` -- label used in the comparison table / summary heading
-      (e.g. ``"Phase 3 extended"``).
+    * ``resume_from`` -- optional earlier output directory whose per-experiment
+      checkpoints are copied in first when the destination has none, so a run
+      can continue from a previous copy of the same experiment.
+    * ``run_label`` -- label used in the comparison table / summary heading.
 
     Returns a dict with ``model`` (best experiment's best checkpoint),
     ``summary`` (experiments DataFrame), ``best_experiment``, ``best_config``,
@@ -478,7 +471,7 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     explicit_epochs = epochs is not None
     default_epochs = config.PHASE3_EPOCHS if epochs is None else int(epochs)
     experiments = [dict(e) for e in (
-        config.PHASE3_EXPERIMENTS if experiments is None else experiments)]
+        config.PHASE3_TUNING_EXPERIMENTS if experiments is None else experiments)]
     if not experiments:
         raise ValueError("No Phase 3 experiments were provided.")
     names = [str(e["name"]) for e in experiments]
@@ -608,14 +601,9 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     best_row_with_test["test_loss"] = float(test_loss)
     best_row_with_test["test_acc"] = float(test_acc)
     phase2_ref = load_phase2_reference()
-    # For a run written elsewhere (e.g. extended), also show the original
-    # 15-epoch Phase 3 result if its outputs are available.
-    prev_phase3_ref = None
-    if out_dir.resolve() != Path(config.PHASE3_OUTPUT_DIR).resolve():
-        prev_phase3_ref = load_phase3_reference(config.PHASE3_OUTPUT_DIR)
     comparison = build_comparison(
         phase2_ref, best_row_with_test, metrics_values, best_name,
-        phase3_ref=prev_phase3_ref, run_label=run_label)
+        run_label=run_label)
 
     best_train_time = float(best_history["epoch_time_sec"].sum()) if len(best_history) else 0.0
     total_tuning_time = float(sum(
@@ -738,7 +726,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Phase 3 - Improved CNN: hyperparameter tuning & test evaluation")
     parser.add_argument("--epochs", type=int, default=None,
-                        help="epochs per experiment (default: config.PHASE3_EPOCHS)")
+                        help="epochs for every experiment (default: each experiment's "
+                             "budget from config.PHASE3_TUNING_EPOCHS)")
     parser.add_argument("--device", type=str, default=None,
                         help="'auto', 'cpu', 'cuda' or 'cuda:0'")
     parser.add_argument("--no-resume", action="store_true",
@@ -746,21 +735,18 @@ def main(argv=None):
     parser.add_argument("--no-save", action="store_true",
                         help="do not write outputs")
     parser.add_argument("--extended", action="store_true",
-                        help="run the Phase 3 extended configuration: only the experiments "
-                             "that were still improving at 15 epochs, each with its own epoch "
-                             "budget from config.PHASE3_EXTENDED_EPOCHS, outputs in "
-                             "outputs/phase3_extended (resuming from outputs/phase3 checkpoints); "
-                             "pass --epochs to override all budgets")
+                        help="write the five Phase 3 tuning experiments to "
+                             "outputs/phase3_extended instead of outputs/phase3 "
+                             "(same experiments and per-experiment budgets)")
     args = parser.parse_args(argv)
 
     if args.extended:
         res = run_phase3(
             epochs=args.epochs,
-            experiments=config.PHASE3_EXTENDED_EXPERIMENTS,
+            experiments=config.PHASE3_TUNING_EXPERIMENTS,
             device=args.device,
             output_dir=config.PHASE3_EXTENDED_OUTPUT_DIR,
-            resume_from=config.PHASE3_OUTPUT_DIR,
-            run_label="Phase 3 extended",
+            run_label="Phase 3",
             resume=not args.no_resume, save_outputs=not args.no_save)
     else:
         res = run_phase3(epochs=args.epochs, device=args.device,

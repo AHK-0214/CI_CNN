@@ -44,9 +44,10 @@ PHASE3_EPOCHS       = 15           # per experiment (same budget as the Phase 2 
 PHASE3_SGD_MOMENTUM = 0.9
 PHASE3_DEVICE       = "auto"
 
-# Hyperparameter-tuning grid.  E1 is the reference improved configuration
-# (BatchNorm + Dropout 0.3 + augmentation + weight decay 1e-4, Adam 1e-3,
-# batch 32); E2-E6 vary one factor at a time around E1:
+# Base configurations of the Phase 3 hyperparameter tuning.  E1 is the
+# reference improved configuration (BatchNorm + Dropout 0.3 + augmentation +
+# weight decay 1e-4, Adam 1e-3, batch 32); E2-E6 vary one factor at a time
+# around E1:
 #   E2: no dropout (ablation of dropout)
 #   E3: lower learning rate (3e-4)
 #   E4: SGD with momentum instead of Adam
@@ -75,33 +76,30 @@ PHASE3_EXPERIMENTS = [
      "weight_decay": 1e-4, "dropout": 0.3, "augment": False},
 ]
 
-# ---- Phase 3 extended: longer training for the still-improving experiments -
-# In the 15-epoch tuning run, E2 (no dropout) converged around epoch 13 (best
-# val acc 96.11% at epoch 13, then fell to 92.60% at epoch 15), while the other
-# five experiments had their best epoch at epoch 15 with validation accuracy
-# still rising and validation loss still falling.
-# The budgets were calibrated from early extended checkpoints: E1 at 60 epochs
-# reached 95.83% val (val loss still falling, train acc ~82% because of strong
-# augmentation + dropout) and E3 at 34 epochs reached 78.94% while rising
-# (~1.5%/epoch, ~1.75x as many epochs as E1 per accuracy level).  Keeping the
-# same 350-epoch total gives E1 10 more epochs and trims the slowest experiments:
-#   E1: 70  (60 -> 70: best at epoch 59, val loss still falling, +10 epochs)
-#   E3: 80  (kept: ~1.75x E1; 80 ~ E1 ep 46 ~93.5%, still shows the low-lr gap)
-#   E4: 80  (90 -> 80: ~1.95x E1; 80 ~ E1 ep 41, capped for runtime)
-#   E5: 60  (65 -> 60: ~1.10x E1)
-#   E6: 60  (55 -> 60: ~0.95x E1; also enough to reveal any overfitting)
-# The completed run (5/5) gave E6_no_augmentation the best validation accuracy
+# ---- Phase 3 tuning run: five configurations with per-experiment budgets --
+# Phase 3 uses a single hyperparameter-tuning stage: the five configurations
+# below are trained with their own epoch budgets (no short screening stage).
+# E2_no_dropout is excluded (it converged early in an earlier pilot).
+# Budgets: E1 70, E3 80, E4 80, E5 60, E6 60 (350 epochs total).
+# Completed run (5/5): E6_no_augmentation had the best validation accuracy
 # (98.66%, test 93.20%); E1 had the highest test accuracy (93.48%).
 PHASE3_EXTENDED_OUTPUT_DIR = "outputs/phase3_extended"
-PHASE3_EXTENDED_EPOCHS = {
+PHASE3_TUNING_EPOCHS = {
     "E1_bn_drop0.3_aug_adam_1e-3": 70,
     "E3_adam_lr3e-4": 80,
     "E4_sgd_lr1e-2": 80,
     "E5_batch64": 60,
     "E6_no_augmentation": 60,
 }
-PHASE3_EXTENDED_NAMES = list(PHASE3_EXTENDED_EPOCHS)
-PHASE3_EXTENDED_EXPERIMENTS = [
-    {**e, "epochs": PHASE3_EXTENDED_EPOCHS[e["name"]]}
-    for e in PHASE3_EXPERIMENTS if e["name"] in PHASE3_EXTENDED_EPOCHS
+PHASE3_TUNING_NAMES = list(PHASE3_TUNING_EPOCHS)
+PHASE3_TUNING_OUTPUT_DIR = "outputs/phase3_extended"
+PHASE3_TUNING_EXPERIMENTS = [
+    {**e, "epochs": PHASE3_TUNING_EPOCHS[e["name"]]}
+    for e in PHASE3_EXPERIMENTS if e["name"] in PHASE3_TUNING_EPOCHS
 ]
+
+# Backwards-compatible aliases (earlier versions called this the "extended"
+# Phase 3 stage; existing snapshots use the "Phase 3 extended" label).
+PHASE3_EXTENDED_EPOCHS = dict(PHASE3_TUNING_EPOCHS)
+PHASE3_EXTENDED_NAMES = list(PHASE3_EXTENDED_EPOCHS)
+PHASE3_EXTENDED_EXPERIMENTS = [dict(e) for e in PHASE3_TUNING_EXPERIMENTS]

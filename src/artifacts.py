@@ -253,10 +253,6 @@ def _build_saved_comparison(out: Path, info: dict, best_row: dict,
             str(k): float(v)
             for k, v in zip(metrics["Metric"], metrics["Value"])
         }
-        phase3_ref = None
-        if (run_label != "Phase 3"
-                and out.resolve() != Path(config.PHASE3_OUTPUT_DIR).resolve()):
-            phase3_ref = load_phase3_reference(config.PHASE3_OUTPUT_DIR)
         row = dict(best_row)
         row.setdefault("trainable_params", info.get("trainable_params"))
         row.setdefault(
@@ -265,12 +261,18 @@ def _build_saved_comparison(out: Path, info: dict, best_row: dict,
         )
         return build_comparison(
             phase2_ref, row, metrics_values, best_name,
-            phase3_ref=phase3_ref, run_label=run_label,
+            phase3_ref=None, run_label=run_label,
         )
     except Exception:
         comparison_path = out / "comparison_with_phase2.csv"
         if comparison_path.exists():
-            return pd.read_csv(comparison_path)
+            df = pd.read_csv(comparison_path)
+            # Older snapshots had an extra screening row; keep only the
+            # Phase 2 baseline and the final improved model.
+            model_col = df["Model"].astype(str)
+            keep = ~model_col.str.contains(
+                "original run|screening|15-epoch", case=False, regex=True)
+            return df[keep].reset_index(drop=True)
         return pd.DataFrame()
 
 
@@ -296,6 +298,8 @@ def load_phase3_outputs(out_dir=None) -> dict:
         figures["misclassified"] = _load_image(misclassified)
 
     run_label = str(info.get("run_label", "Phase 3"))
+    if "extended" in run_label.lower():
+        run_label = "Phase 3"
     best_name = info.get("best_experiment")
     if best_name is None and (out / "best_experiment.json").exists():
         best_name = json.loads(
@@ -347,8 +351,8 @@ def load_phase3_outputs(out_dir=None) -> dict:
     }
 
 
-def find_extended_output_dir(preferred=None) -> Path:
-    """Locate the saved extended Phase 3 snapshot (Drive or local fallback)."""
+def find_phase3_output_dir(preferred=None) -> Path:
+    """Locate the saved final Phase 3 snapshot (Drive or local fallback)."""
     candidates = []
     for value in (preferred, config.PHASE3_EXTENDED_OUTPUT_DIR,
                   config.PHASE3_OUTPUT_DIR):
@@ -357,22 +361,33 @@ def find_extended_output_dir(preferred=None) -> Path:
         path = Path(value)
         if path not in candidates:
             candidates.append(path)
+    expected_names = set(config.PHASE3_TUNING_NAMES)
     for path in candidates:
         info_path = path / "run_info.json"
+        summary_path = path / "experiments_summary.csv"
         if not (info_path.exists()
-                and (path / "experiments_summary.csv").exists()
+                and summary_path.exists()
                 and (path / "metrics.csv").exists()):
             continue
         try:
             info = json.loads(info_path.read_text(encoding="utf-8"))
+            summary = pd.read_csv(summary_path)
         except Exception:
             continue
-        if "extended" in str(info.get("run_label", "")).lower():
+        names = set(summary.get("name", pd.Series(dtype=str)).astype(str))
+        # Final Phase 3 snapshots contain exactly the five tuning experiments
+        # (older "Phase 3 extended" snapshots use the same names).
+        if (expected_names.issubset(names)
+                and len(summary) == len(expected_names)):
             return path
     raise FileNotFoundError(
-        "No saved Phase 3 extended snapshot found.  Looked in: "
+        "No saved Phase 3 snapshot found.  Looked in: "
         + ", ".join(str(p) for p in candidates)
-        + ".  Put the final extended outputs there (e.g. on Google Drive under "
+        + ".  Put the final Phase 3 outputs there (e.g. on Google Drive under "
         "MyDrive/Colab Notebooks/CI_CNN/outputs/phase3_extended), restore a "
         "phase_outputs.zip that contains them, or set RERUN_TRAINING = True to train."
     )
+
+
+# Backwards-compatible alias for earlier versions.
+find_extended_output_dir = find_phase3_output_dir
