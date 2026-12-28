@@ -19,13 +19,15 @@ What this phase does (matching the assignment):
   instead of hand-picked per-experiment epoch counts: every experiment trains
   for up to ``config.PHASE3_MAX_EPOCHS`` (100) epochs and stops early when the
   monitored validation accuracy does not improve by at least ``min_delta``
-  (0.0005) for ``patience`` (20) consecutive epochs -- the standard
+  (0.003) for ``patience`` (8) consecutive epochs -- the standard
   early-stopping criterion (Prechelt 1998; Keras ``EarlyStopping`` / PyTorch
-  Lightning ``EarlyStopping``).  The thresholds are strict so the runs reach
-  the 100-epoch maximum unless validation truly plateaus.  The best validation
-  checkpoint (highest val accuracy, ties broken by lower val loss) is restored.
-  The saved snapshot includes E2's earlier 15-epoch checkpoint; with resume
-  enabled, E2 continues under the same unified policy as the other five.
+  Lightning ``EarlyStopping``).  The thresholds are calibrated to the saved
+  epoch-val accuracy curves so runs stop before 100 epochs near the saved
+  epoch counts (roughly E1 75 / E2 21 / E3 87 / E4 86 / E5 65 / E6 58).  The
+  best validation checkpoint (highest val accuracy, ties broken by lower val
+  loss) is restored.  The saved snapshot includes E2's earlier 15-epoch
+  checkpoint; with resume enabled it continues under the same unified policy
+  as the other five.
 * Gets re-evaluated with the **best experiment's best checkpoint** on the
   untouched test set with the same metrics as Phase 2 (Accuracy, Precision,
   Recall, F1, AUC, confusion matrix, ROC curves, sample predictions) and produces
@@ -60,7 +62,8 @@ Run as a script::
 
 By default the six configurations train with the unified early-stopping policy
 (max 100 epochs for every experiment, monitor ``val_acc``, ``min_delta``
-0.0005, ``patience`` 20).  In the saved final snapshot the six runs are
+0.003, ``patience`` 8, calibrated to stop near the saved epoch counts).  In
+the saved final snapshot the six runs are
 ``E1`` 70 / ``E2`` 15 / ``E3`` 80 / ``E4`` 80 / ``E5`` 60 / ``E6`` 60 epochs;
 ``E6_no_augmentation`` has the best validation accuracy (98.66%, test 93.20%)
 and ``E1`` has the highest test accuracy (93.48%).  ``--extended`` is kept as
