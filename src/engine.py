@@ -284,7 +284,7 @@ def fit_model(model, train_loader, val_loader, criterion, optimizer, device, epo
 
     Optional **early stopping** (standard Keras / PyTorch-Lightning style,
     see Prechelt 1998): pass ``early_stopping={"monitor": "val_acc",
-    "min_delta": 0.001, "patience": 10}``.  Training stops early when the
+    "min_delta": 0.0005, "patience": 20}``.  Training stops early when the
     monitored metric does not improve by at least *min_delta* for *patience*
     consecutive epochs; the best checkpoint is still restored.  Early-stopped
     runs are marked in the checkpoint so resuming with ``resume=True`` does not

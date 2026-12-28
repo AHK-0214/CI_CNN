@@ -306,9 +306,9 @@ def load_phase3_outputs(out_dir=None) -> dict:
             (out / "best_experiment.json").read_text(encoding="utf-8")
         ).get("best_experiment")
 
-    # The final snapshot should contain all six experiments (including the
-    # 15-epoch E2_no_dropout pilot).  Older snapshots only have the five
-    # extended runs; recover E2 from another snapshot folder when possible.
+    # The final snapshot should contain all six experiments (E1-E6, including
+    # E2_no_dropout).  Older snapshots only have the five extended runs; recover
+    # E2 from another snapshot folder when possible.
     if "name" in summary.columns and "E2_no_dropout" not in set(
             summary["name"].astype(str)):
         for cand in (out, Path(config.PHASE3_EXTENDED_OUTPUT_DIR),
@@ -413,7 +413,7 @@ def _e2_row_from_snapshot(candidate: Path):
                     "methods": "BatchNorm, Augmentation (flip/rot/jitter), Weight decay(0.0001)",
                     "trainable_params": r.get("Trainable params"),
                     "epochs_completed": 15,
-                    "epochs_target": 15,
+                    "epochs_target": int(config.PHASE3_MAX_EPOCHS),
                     "stopped_early": False,
                     "best_epoch": r.get("Best epoch"),
                     "best_val_acc": r.get("Best val accuracy"),
@@ -447,7 +447,7 @@ def _e2_row_from_snapshot(candidate: Path):
                     "methods": "BatchNorm, Augmentation (flip/rot/jitter), Weight decay(0.0001)",
                     "trainable_params": 596434,
                     "epochs_completed": int(h["epoch"].max()),
-                    "epochs_target": 15,
+                    "epochs_target": int(config.PHASE3_MAX_EPOCHS),
                     "stopped_early": False,
                     "best_epoch": int(best["epoch"]),
                     "best_val_acc": float(best["val_acc"]),
@@ -469,11 +469,10 @@ def _e2_row_from_snapshot(candidate: Path):
 def find_phase3_output_dir(preferred=None) -> Path:
     """Locate a saved final Phase 3 snapshot (Drive or local fallback).
 
-    A valid final snapshot contains the five extended tuning experiments
-    (E1/E3/E4/E5/E6) and ideally also the 15-epoch E2_no_dropout pilot;
-    snapshots that only have the five are accepted, in which case
-    :func:`load_phase3_outputs` merges the E2 pilot row from another snapshot
-    when it can find it.
+    A valid final snapshot contains the six tuning experiments (E1-E6,
+    including E2_no_dropout); snapshots that only have the five extended runs
+    are accepted, in which case :func:`load_phase3_outputs` merges the E2 row
+    from another snapshot when it can find it.
     """
     candidates = []
     for value in (preferred, config.PHASE3_EXTENDED_OUTPUT_DIR,

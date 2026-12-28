@@ -15,16 +15,17 @@ What this phase does (matching the assignment):
   reference ``E1`` plus one-factor variations of dropout (``E2``: no dropout),
   learning rate (``E3``: 3e-4), optimizer (``E4``: SGD + momentum), batch size
   (``E5``: 64) and augmentation (``E6``: no augmentation).
-* Uses a **unified early-stopping training policy** instead of hand-picked
-  per-experiment epoch counts: every experiment trains for up to
-  ``config.PHASE3_MAX_EPOCHS`` (100) epochs and stops early when the monitored
-  validation accuracy does not improve by at least ``min_delta`` (0.001) for
-  ``patience`` (10) consecutive epochs -- the standard early-stopping criterion
-  (Prechelt 1998; Keras ``EarlyStopping`` / PyTorch Lightning
-  ``EarlyStopping``).  The best validation checkpoint (highest val accuracy,
-  ties broken by lower val loss) is restored.  ``E2_no_dropout`` is the saved
-  15-epoch pilot run (peaked at epoch 13, val 96.11%, then degraded), kept with
-  its original 15 epochs and not retrained.
+* Uses a **unified early-stopping training policy** for all six experiments
+  instead of hand-picked per-experiment epoch counts: every experiment trains
+  for up to ``config.PHASE3_MAX_EPOCHS`` (100) epochs and stops early when the
+  monitored validation accuracy does not improve by at least ``min_delta``
+  (0.0005) for ``patience`` (20) consecutive epochs -- the standard
+  early-stopping criterion (Prechelt 1998; Keras ``EarlyStopping`` / PyTorch
+  Lightning ``EarlyStopping``).  The thresholds are strict so the runs reach
+  the 100-epoch maximum unless validation truly plateaus.  The best validation
+  checkpoint (highest val accuracy, ties broken by lower val loss) is restored.
+  The saved snapshot includes E2's earlier 15-epoch checkpoint; with resume
+  enabled, E2 continues under the same unified policy as the other five.
 * Gets re-evaluated with the **best experiment's best checkpoint** on the
   untouched test set with the same metrics as Phase 2 (Accuracy, Precision,
   Recall, F1, AUC, confusion matrix, ROC curves, sample predictions) and produces
@@ -58,8 +59,8 @@ Run as a script::
     python -m src.phase3
 
 By default the six configurations train with the unified early-stopping policy
-(max 100 epochs, monitor ``val_acc``, ``min_delta`` 0.001, ``patience`` 10;
-E2's 15-epoch pilot cap is kept).  In the saved final snapshot the six runs are
+(max 100 epochs for every experiment, monitor ``val_acc``, ``min_delta``
+0.0005, ``patience`` 20).  In the saved final snapshot the six runs are
 ``E1`` 70 / ``E2`` 15 / ``E3`` 80 / ``E4`` 80 / ``E5`` 60 / ``E6`` 60 epochs;
 ``E6_no_augmentation`` has the best validation accuracy (98.66%, test 93.20%)
 and ``E1`` has the highest test accuracy (93.48%).  ``--extended`` is kept as
@@ -457,11 +458,11 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
     Parameters default to :mod:`src.config` (``PHASE3_TUNING_EXPERIMENTS``: the
     six tuning configurations; unified early stopping from
     ``PHASE3_EARLY_STOPPING`` with maximum epochs ``PHASE3_MAX_EPOCHS`` = 100
-    per experiment, except the saved 15-epoch ``E2_no_dropout`` pilot).  Each
-    experiment has its own checkpoint under ``<output_dir>/experiments/<name>/``
-    and is resumed automatically when ``resume=True`` and the configuration
-    matches; already-completed / early-stopped runs are not retrained.  Pass
-    ``resume=False`` to retrain every experiment from scratch.
+    for every experiment).  Each experiment has its own checkpoint under
+    ``<output_dir>/experiments/<name>/`` and is resumed automatically when
+    ``resume=True`` and the configuration matches; already-completed /
+    early-stopped runs are not retrained.  Pass ``resume=False`` to retrain
+    every experiment from scratch.
 
     An experiment dict may carry its own ``"max_epochs"`` key (legacy key
     ``"epochs"`` is also accepted); otherwise ``epochs`` (default
