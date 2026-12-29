@@ -98,7 +98,11 @@ is evaluated on the test set (artifacts stored in `experiments/<name>/`) and the
 interrupted run keeps all completed experiments.
 
 Or on Colab: open `notebooks/project_colab.ipynb` for Phases 1–5; it clones the repo, installs
-the requirements (including `facenet-pytorch`), prepares the data and runs the pipelines.
+the requirements, prepares the data and runs the pipelines. Phase 5 needs `facenet-pytorch`
+(MTCNN), which is **not** in `requirements.txt` because its source distribution pulls in a
+Pillow rebuild that can fail on Colab; the notebook installs it with
+`pip install --no-deps facenet-pytorch` (Colab already ships Pillow/torch/numpy/requests).
+For a local install use the same command after `pip install -r requirements.txt`.
 
 Phase 4 loads the saved best Phase 3 checkpoint (`outputs/phase3/best_model.pt`, i.e.
 `E6_no_augmentation`) **without retraining** and writes interpretation artifacts to
