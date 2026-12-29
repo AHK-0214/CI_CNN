@@ -562,3 +562,87 @@ def plot_occlusion_triptych(samples, title="", cmap="magma", alpha=0.5):
     fig.colorbar(sm, ax=axes.ravel().tolist(), fraction=0.025, pad=0.02,
                  shrink=0.7, label="Predicted-class probability drop")
     return fig
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 plots: face detection / cropping and transfer-learning comparison
+# ---------------------------------------------------------------------------
+def plot_face_detection_grid(samples, ncols=4, title=""):
+    """
+    Show MTCNN detection / cropping examples.
+
+    Each sample is a dict with ``original`` (H x W x 3 uint8/float image),
+    ``box`` ((x1, y1, x2, y2) in original pixels or ``None`` when no face was
+    detected), ``cropped`` (H x W x 3 processed image) and ``title``.
+    """
+    from matplotlib.patches import Rectangle
+
+    samples = list(samples)
+    n = len(samples)
+    ncols = max(1, min(int(ncols), max(n, 1)))
+    nrows = int(np.ceil(n / ncols))
+    fig, axes = plt.subplots(nrows * 2, ncols,
+                             figsize=(ncols * 2.3 + 0.4, nrows * 4.4 + 0.5))
+    axes = np.atleast_2d(axes).reshape(nrows * 2, ncols)
+    for i in range(nrows * ncols):
+        r, c = divmod(i, ncols)
+        top, bottom = axes[2 * r, c], axes[2 * r + 1, c]
+        top.axis("off")
+        bottom.axis("off")
+        if i >= n:
+            continue
+        item = samples[i]
+        image = np.clip(np.asarray(item["original"], dtype=float), 0.0, 255.0)
+        if image.max() <= 1.0:
+            image = image * 255.0
+        top.imshow(image.astype(np.uint8))
+        box = item.get("box")
+        if box is not None:
+            x1, y1, x2, y2 = [float(v) for v in box]
+            top.add_patch(Rectangle((x1, y1), x2 - x1, y2 - y1,
+                                    fill=False, edgecolor="lime", linewidth=1.6))
+        top.set_title(str(item.get("title", "")), fontsize=7.5, pad=2)
+        cropped = np.clip(np.asarray(item["cropped"], dtype=float), 0.0, 255.0)
+        if cropped.max() <= 1.0:
+            cropped = cropped * 255.0
+        bottom.imshow(cropped.astype(np.uint8))
+        if r == 0:
+            top.set_title("Detected / original\n" + str(item.get("title", "")),
+                          fontsize=7.2)
+    axes[0, 0].set_ylabel("")
+    fig.suptitle(title, fontsize=12)
+    fig.tight_layout()
+    return fig
+
+
+def plot_transfer_comparison(df, metrics, title="", figsize=(11, 4.6)):
+    """
+    Grouped bar chart comparing the transfer model on original vs processed data.
+
+    ``df`` has one row per test set and columns including ``Set`` plus every name
+    in *metrics* (values in [0, 1]); ``metrics`` is an ordered list of metric
+    names to plot.
+    """
+    metrics = list(metrics)
+    labels = df["Set"].astype(str).tolist()
+    n_sets = max(len(labels), 1)
+    x = np.arange(len(metrics))
+    width = 0.8 / n_sets
+    fig, ax = plt.subplots(figsize=figsize)
+    for i, (_, row) in enumerate(df.iterrows()):
+        vals = [float(row.get(m, np.nan)) for m in metrics]
+        ax.bar(x - 0.4 + width / 2 + i * width, vals, width=width,
+               label=str(row["Set"]))
+        for xi, v in zip(x - 0.4 + width / 2 + i * width, vals):
+            if np.isfinite(v):
+                ax.text(xi, v + 0.005, f"{v:.3f}", ha="center", va="bottom",
+                        fontsize=7)
+    ax.set_xticks(x)
+    ax.set_xticklabels(metrics, rotation=20, ha="right", fontsize=9)
+    ax.set_ylim(0.0, 1.05)
+    ax.set_ylabel("Score")
+    ax.set_title(title)
+    ax.legend(fontsize=8)
+    ax.grid(axis="y", alpha=0.25)
+    fig.tight_layout()
+    return fig

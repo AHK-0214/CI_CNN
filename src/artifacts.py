@@ -469,6 +469,115 @@ def load_phase4_outputs(out_dir=None) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Phase 5 loader (torch-free)
+# ---------------------------------------------------------------------------
+def load_phase5_outputs(out_dir=None) -> dict:
+    """Load saved Phase 5 transfer-learning + face-detection results without retraining."""
+    out = _require_dir(out_dir, config.PHASE5_OUTPUT_DIR, "Phase 5")
+    info = _read_json(out / "run_info.json")
+    face_detection = _read_csv(out / "face_detection.csv")
+    face_detection_summary = _read_csv(out / "face_detection_summary.csv")
+    comparison = _read_csv(out / "comparison_original_vs_processed.csv")
+
+    orig_dir = _require_dir(out / "original", out / "original", "Phase 5 original")
+    proc_dir = _require_dir(out / "processed", out / "processed", "Phase 5 processed")
+    metrics_original = _read_csv(orig_dir / "metrics.csv")
+    metrics_processed = _read_csv(proc_dir / "metrics.csv")
+    per_class_original = _read_csv(orig_dir / "per_class_metrics.csv")
+    per_class_processed = _read_csv(proc_dir / "per_class_metrics.csv")
+    top_confusions_original = _read_csv(orig_dir / "top_confusions.csv")
+    top_confusions_processed = _read_csv(proc_dir / "top_confusions.csv")
+    predictions_original = _read_csv(orig_dir / "test_predictions.csv")
+    predictions_processed = _read_csv(proc_dir / "test_predictions.csv")
+
+    head_dir = out / "transfer_head"
+    head_history = (_read_csv(head_dir / "training_history.csv")
+                    if (head_dir / "training_history.csv").exists()
+                    else pd.DataFrame())
+
+    figures = {}
+    for name, path in (
+        ("face_detection_grid", out / "face_detection_grid.png"),
+        ("comparison", out / "comparison.png"),
+        ("training_curves", head_dir / "training_curves.png"),
+        ("original_confusion_matrix", orig_dir / "confusion_matrix.png"),
+        ("original_roc_curves", orig_dir / "roc_curves.png"),
+        ("original_sample_predictions", orig_dir / "sample_predictions.png"),
+        ("processed_confusion_matrix", proc_dir / "confusion_matrix.png"),
+        ("processed_roc_curves", proc_dir / "roc_curves.png"),
+        ("processed_sample_predictions", proc_dir / "sample_predictions.png"),
+    ):
+        if path.exists():
+            figures[name] = _load_image(path)
+    if not figures:
+        raise FileNotFoundError(f"Missing Phase 5 figures in {out}")
+
+    src = info.get("source_model", {}) or {}
+    orig = info.get("original_test", {}) or {}
+    proc = info.get("processed_test", {}) or {}
+    det = info.get("face_detection", {}) or {}
+    mtcnn = info.get("mtcnn", {}) or {}
+    orig_acc = orig.get("accuracy")
+    proc_acc = proc.get("accuracy")
+    delta_pp = ((proc_acc - orig_acc) * 100
+                if orig_acc is not None and proc_acc is not None else float("nan"))
+    total_det = max(int(det.get("total", 0)), 1)
+    det_rate = int(det.get("detected", 0)) / total_det
+
+    summary_text = "\n".join([
+        "Phase 5 - Transfer Learning & Face Detection summary (loaded from saved snapshot)",
+        f"Source model           : {src.get('model_class', 'ImprovedCNN')} "
+        f"({src.get('best_experiment')}, {int(src.get('trainable_params', 0)):,} trainable params)",
+        f"Source checkpoint      : {src.get('checkpoint_path')}",
+        f"Transfer approach      : frozen backbone + new {info.get('num_classes')}-class "
+        "classifier (only the classifier is trained)",
+        f"Trainable head params  : {int(info.get('head_trainable_params', 0)):,}",
+        f"Frozen backbone params : {int(info.get('frozen_params', 0)):,}",
+        f"Head training          : {info.get('optimizer')} lr {info.get('lr')}, "
+        f"batch {info.get('batch_size')}, weight decay {info.get('weight_decay')}, "
+        f"dropout {info.get('dropout')}",
+        f"Data                   : {info.get('train_samples')} train / "
+        f"{info.get('val_samples')} val / {info.get('test_samples')} test "
+        f"(Celebrity Faces, split seed {info.get('seed')})",
+        f"Best head epoch        : {info.get('best_epoch')} | "
+        f"val loss {info.get('best_val_loss', float('nan')):.4f} | "
+        f"val acc {info.get('best_val_acc', float('nan')) * 100:.2f}%",
+        f"Face detection         : MTCNN thresholds {mtcnn.get('thresholds')}, "
+        f"keep_all={mtcnn.get('keep_all')}, margin {mtcnn.get('margin')} | "
+        f"{det.get('detected')}/{det.get('total')} faces ({det_rate * 100:.2f}%)",
+        f"Original test          : loss {orig.get('loss', float('nan')):.4f} | "
+        f"acc {(orig_acc or float('nan')) * 100:.2f}%",
+        f"MTCNN-processed test   : loss {proc.get('loss', float('nan')):.4f} | "
+        f"acc {(proc_acc or float('nan')) * 100:.2f}%",
+        f"Delta (processed - original): acc {delta_pp:+.2f} pp | "
+        f"loss {(proc.get('loss', 0.0) - orig.get('loss', 0.0)):+.4f}",
+        f"Outputs                : {out}",
+    ])
+
+    return {
+        "head_fit": {"history": head_history, "best_epoch": info.get("best_epoch"),
+                     "best_val_acc": info.get("best_val_acc"),
+                     "best_val_loss": info.get("best_val_loss")},
+        "face_detection": face_detection,
+        "face_detection_summary": face_detection_summary,
+        "metrics_original": metrics_original,
+        "metrics_processed": metrics_processed,
+        "per_class_original": per_class_original,
+        "per_class_processed": per_class_processed,
+        "top_confusions_original": top_confusions_original,
+        "top_confusions_processed": top_confusions_processed,
+        "predictions_original": predictions_original,
+        "predictions_processed": predictions_processed,
+        "comparison": comparison,
+        "figures": figures,
+        "run_info": info,
+        "summary_text": summary_text,
+        "output_dir": str(out),
+        "loaded_from_snapshot": True,
+    }
+
+
 def _e2_row_from_snapshot(candidate: Path):
     """Try to recover the E2_no_dropout summary row from another snapshot."""
     # 1) experiment_info.json inside the experiment folder (richest source)

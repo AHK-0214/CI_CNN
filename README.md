@@ -12,22 +12,23 @@ need frequent edits on Colab (the same pattern as the CI_Clustering project).
 
 ```
 src/
-  config.py    # seed, paths, split ratios, loader settings, Phases 2-4 settings + tuning grid
+  config.py    # seed, paths, split ratios, loader settings, Phases 2-5 settings + tuning grid
   data.py      # dataset exploration, train/val/test splitting, DataLoader + augmentation transforms
   model.py     # BaselineCNN (Phase 2) + ImprovedCNN (Phase 3) — from-scratch CNNs, < 1M params
   engine.py    # shared training loop, resume/checkpoint logic, metrics, test evaluation & artifacts
-  artifacts.py # restore saved outputs snapshot + load saved results without retraining (Phases 1-4)
+  artifacts.py # restore saved outputs snapshot + load saved results without retraining (Phases 1-5)
   viz.py       # plots: sample grids, count charts, training curves, tuning chart, CM, ROC, predictions,
-               #        filters, feature maps, Grad-CAM and occlusion sensitivity
+               #        filters, feature maps, Grad-CAM, occlusion sensitivity, detection & transfer comparison
   phase1.py    # Phase 1 — dataset exploration & preparation
   phase2.py    # Phase 2 — baseline CNN: training, test evaluation & analysis outputs
   phase3.py    # Phase 3 — improved CNN, hyperparameter tuning grid, comparison with Phase 2
   phase4.py    # Phase 4 — model interpretation: filters, feature maps, Grad-CAM, occlusion sensitivity
+  phase5.py    # Phase 5 — transfer learning (frozen backbone + new head) & MTCNN face detection
 notebooks/
-  project_colab.ipynb        # clones the repo and runs Phases 1-4 on Colab (with a snapshot / retrain switch)
+  project_colab.ipynb        # clones the repo and runs Phases 1-5 on Colab (with a snapshot / retrain switch)
 data/          # datasets (not in git - ~366 MB)
 docs/          # assignment PDF and reports
-outputs/       # each phase's output (not in git): outputs/phase1, phase2, phase3, phase4
+outputs/       # each phase's output (not in git): outputs/phase1, phase2, phase3, phase4, phase5
                # (phase3_extended on Colab/Drive)
 ```
 
@@ -39,7 +40,8 @@ Two independent datasets are used:
   (350 train + 80 test images per person → 21,500 images).
 * `data/Celebrity Faces` - **11** celebrities (different people from the 50 above),
   layout `<celebrity>/` with **no predefined split**
-  (10 classes × 100 + 1 class × 200 → 1,200 images).
+  (10 classes × 100 + 1 class × 200 → 1,200 images). Phase 5 writes an MTCNN-processed copy to
+  `data/Celebrity Faces MTCNN/` with the same class/folder structure.
 
 The data is large and is **not** stored in git. On Colab it is provided separately —
 see the data cell in `notebooks/project_colab.ipynb`.
@@ -57,6 +59,7 @@ python -m src.phase1
 python -m src.phase2          # requires PyTorch; trains the baseline CNN
 python -m src.phase3          # Phase 3: six tuning configurations with unified early stopping
 python -m src.phase4          # Phase 4: interpret saved Phase 3 model (no retraining)
+python -m src.phase5          # Phase 5: transfer learning + MTCNN face detection (needs facenet-pytorch)
 ```
 
 Phase 1 outputs (tables as `.csv`, figures as `.png`, split indices as `.csv`) are written to
@@ -94,8 +97,8 @@ is evaluated on the test set (artifacts stored in `experiments/<name>/`) and the
 `experiments_summary.csv`, `experiments_summary.png` and `progress.md` are updated, so an
 interrupted run keeps all completed experiments.
 
-Or on Colab: open `notebooks/project_colab.ipynb` for Phases 1–4; it clones the repo, installs
-the requirements, prepares the data and runs the pipelines.
+Or on Colab: open `notebooks/project_colab.ipynb` for Phases 1–5; it clones the repo, installs
+the requirements (including `facenet-pytorch`), prepares the data and runs the pipelines.
 
 Phase 4 loads the saved best Phase 3 checkpoint (`outputs/phase3/best_model.pt`, i.e.
 `E6_no_augmentation`) **without retraining** and writes interpretation artifacts to
@@ -111,14 +114,27 @@ so occlusion sensitivity is used as the second, model-agnostic attribution metho
 `python -m src.phase4` after Phase 3 (options: `--phase3-dir`, `--output-dir`, `--device`,
 `--correct`, `--wrong`, `--occlusion-samples`, `--no-save`).
 
+Phase 5 loads the saved best Phase 3 checkpoint as the **source model**, **replaces the 50-class
+classifier with a new 11-class head**, **freezes all earlier layers**, and trains only the head on
+the Celebrity Faces train split (using frozen-backbone features). It evaluates the transfer model on
+the **original** Celebrity Faces test set, then runs **MTCNN face detection**
+(`facenet-pytorch`, `MTCNN(keep_all=True, thresholds=[0.6, 0.7, 0.7])`), crops the main face
+(largest box, 25 % margin) into `data/Celebrity Faces MTCNN/` keeping the same class folders and
+file names, and **re-evaluates on the identical split**.  Results (detection tables + grid, head
+training artifacts, `original/` and `processed/` test evaluations, comparison table/figure,
+`run_info.json`, `summary.txt`) are written to `outputs/phase5/`. Run `python -m src.phase5` after
+Phase 3 (options: `--phase3-dir`, `--output-dir`, `--processed-dir`, `--device`, `--epochs`,
+`--skip-detection`, `--force-detection`, `--no-resume`, `--no-save`).
+
 ### Saved snapshot switch (`RERUN_TRAINING`)
 
 The main notebook has a single switch in section 3, `RERUN_TRAINING = False` by default.  With
 `False` the notebook **does not train anything**: it restores the saved snapshot (extracting
 `phase_outputs.zip` from `MyDrive/Colab Notebooks/CI_CNN/` when local `outputs/` folders are
-missing) and loads the Phase 1–4 tables, metrics, histories and figures from disk via
+missing) and loads the Phase 1–5 tables, metrics, histories and figures from disk via
 `src/artifacts.py` — so re-running the notebook after the final network is trained just displays
-the results.  Phase 4 reads the saved `outputs/phase4/` snapshot in this mode.  The final Phase 3
+the results.  Phase 4 reads the saved `outputs/phase4/` snapshot and Phase 5 reads the saved
+`outputs/phase5/` snapshot in this mode.  The final Phase 3
 snapshot is read from `MyDrive/Colab Notebooks/CI_CNN/outputs/phase3_extended/` (with local
 `outputs/phase3_extended/` / `outputs/phase3/` fallbacks).  The final snapshot contains all six
 tuning experiments (E1–E6, including `E2_no_dropout`; older five-experiment snapshots are
@@ -202,6 +218,24 @@ final comparison table has two rows (Phase 2 baseline and the final Phase 3 mode
 * **Occlusion sensitivity:** 32×32 grey patch, stride 32 (7×7 grid), on 3 correct + 3
   misclassified images; mean central positive-drop share 0.453 (chance 0.36) and moderate agreement
   with Grad-CAM (Pearson r = 0.541, top-25 % mask IoU = 0.491).
+
+## Phase 5 at a glance
+
+* Source model = the saved Phase 3 winner `E6_no_augmentation` (50 Public Figures classes,
+  596,434 params, 93.20 % test). The 50-class classifier is **replaced** by a new 11-class head
+  (`Dropout(0.3) → Linear(256 → 11)`, 2,827 params) and the backbone (583,584 params) is **frozen**;
+  only the head is trained on Celebrity Faces (840 / 180 / 180 split, seed 429).
+* Transfer model on the **original** Celebrity Faces test set: **34.44 %** accuracy, macro-F1 0.296,
+  macro-AUC 0.766, top-5 76.67 % — well above the 9.1 % chance level but a **weak** linear probe,
+  because the backbone was trained from scratch on the 50 Public Figures identities rather than on
+  generic faces.
+* **MTCNN** (`thresholds=[0.6, 0.7, 0.7]`, `keep_all=True`) detects a face in **1,199 / 1,200
+  (99.92 %)** images; the largest of multiple faces is kept (113 multi-face images). On the
+  MTCNN-cropped test set (identical split) the same model scores **31.11 %** accuracy
+  (macro-AUC 0.795, top-5 77.22 %) — i.e. face cropping did **not** improve accuracy here
+  (−3.33 pp) within test noise, since the frozen features relied on full-frame context.
+* Discussion: applying face detection **before** Phase 1/2 (training the source on aligned face
+  crops) plus fine-tuning the last block instead of only a linear head is the natural next step.
 
 ## Phases
 

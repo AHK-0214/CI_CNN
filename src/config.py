@@ -139,3 +139,26 @@ PHASE4_FEATURE_LAYERS = (
     ("middle", "features.21"),  # block 3 conv2 + ReLU (28 x 28 x 128)
     ("late", "features.26"),    # block 4 conv1 + ReLU (14 x 14 x 256)
 )
+
+# ---- Phase 5: transfer learning + face detection --------------------------
+PHASE5_OUTPUT_DIR = "outputs/phase5"
+PHASE5_DEVICE = "auto"
+PHASE5_NUM_CLASSES = 11            # Celebrity Faces identities
+PHASE5_EPOCHS = 150                # max epochs for the new classifier head
+PHASE5_BATCH_SIZE = 32
+PHASE5_OPTIMIZER = "adam"
+PHASE5_LR = 1e-3
+PHASE5_WEIGHT_DECAY = 1e-5
+PHASE5_HEAD_DROPOUT = 0.3          # dropout before the new 11-class classifier
+PHASE5_EARLY_STOPPING = {
+    "monitor": "val_acc",
+    "min_delta": 0.002,
+    "patience": 25,
+}
+# MTCNN face detection / cropping settings (assignment suggestion).
+PHASE5_MTCNN_THRESHOLDS = (0.6, 0.7, 0.7)
+PHASE5_MTCNN_KEEP_ALL = True
+PHASE5_FACE_MARGIN = 0.25          # extra margin around the detected box
+PHASE5_FACE_DIR = "data/Celebrity Faces MTCNN"
+PHASE5_DETECTION_GRID = 8          # sample original/crop pairs in the figure
+

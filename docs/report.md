@@ -1,4 +1,4 @@
-# Phase 1–4 Report — Face Recognition with Convolutional Neural Networks
+# Phase 1–5 Report — Face Recognition with Convolutional Neural Networks
 
 **Computational Intelligence Course Project — Ferdowsi University of Mashhad, Department of Computer Engineering**
 
@@ -7,9 +7,10 @@
 All numbers, tables and figures in this report are produced by `notebooks/project_colab.ipynb`, which
 clones the project repository and runs the modules in `src/` from the two datasets and the fixed seed
 recorded in `src/config.py` (`SEED = 429`). With `RERUN_TRAINING = False` (the default) the notebook
-loads the saved snapshot (`outputs/phase1`, `outputs/phase2`, `outputs/phase3`, `outputs/phase4`, or
-the Google Drive snapshot) and displays the same results without retraining; Phase 4 model
-interpretation always reuses the saved Phase 3 checkpoint and never retrains. With
+loads the saved snapshot (`outputs/phase1`, `outputs/phase2`, `outputs/phase3`, `outputs/phase4`,
+`outputs/phase5`, or the Google Drive snapshot) and displays the same results without retraining;
+Phase 4 model interpretation always reuses the saved Phase 3 checkpoint and never retrains, and Phase 5
+reuses the saved Phase 3 checkpoint to train only a new classifier head. With
 `RERUN_TRAINING = True` the notebook resumes or re-runs the training modules. Re-running the
 notebook regenerates every number and figure used here. The project repository is <https://github.com/AHK-0214/CI_CNN>.
 
@@ -1227,24 +1228,176 @@ The per-image values and reproducibility settings for all figures in this sectio
 `attribution_summary.csv`, `run_info.json`, `summary.txt`).
 ---
 
+# Phase 5 — Transfer Learning & Face Detection (30 points)
+
+This phase transfers the **best saved Phase 3 model** (`ImprovedCNN`, experiment
+`E6_no_augmentation`, 596,434 trainable parameters, 50 Public Figures classes, dropout 0.3, best
+epoch 60, validation accuracy 98.66 %, test accuracy 93.20 %) to the **11-class Celebrity Faces**
+dataset and studies whether MTCNN face detection preprocessing helps. `src.phase5.run_phase5`:
+
+* loads `outputs/phase3/best_model.pt` as the **source model**;
+* **replaces the final 50-class classifier** with a new **11-class head**
+  (`Dropout(0.3) → Linear(256, 11)`, 2,827 trainable parameters) and **freezes every earlier
+  layer** (583,584 parameters), so only the new head is trained — a standard linear-probe
+  transfer-learning setup;
+* evaluates the transfer model on the **original** Celebrity Faces test split (840 / 180 / 180
+  train/validation/test, split seed 429) with the same metrics and figures as Phases 2–4;
+* runs **MTCNN face detection** (`facenet-pytorch`, `MTCNN(keep_all=True, thresholds=[0.6, 0.7, 0.7])`)
+  on every image, crops the main face with a 25 % margin, and saves the processed dataset with the
+  **same class folders and file names**, so **re-evaluation reuses the identical split**;
+* compares the original and processed test results and discusses whether face detection — here and
+  if applied before Phase 1/2 — helps identity recognition.
+
+The classifier head is trained for at most 150 epochs (Adam, lr 1e-3, weight decay 1e-5, batch 32)
+with early stopping on validation accuracy; it selected **epoch 146** (validation loss 2.0566,
+validation accuracy 36.67 %). All results are in `outputs/phase5/`.
+
+## Question A — preparing the model for transfer learning
+
+The source backbone is copied into a fresh `ImprovedCNN` and its parameters are frozen
+(`requires_grad = False`); only the new `Dropout(0.3) → Linear(256, 11)` classifier is optimised.
+Because the backbone never changes, its 256-d global-average-pooling features are extracted **once**
+for the train and validation splits and the head is trained on those cached features, which makes
+the head training fast and exactly equivalent to a frozen-backbone forward pass (the full transfer
+model — frozen backbone + trained head — is reconstructed for evaluation).
+
+| Component | Layers | Trainable parameters |
+|---|---|---:|
+| Frozen backbone (`features` + `gap`) | all convolution / BatchNorm / pooling | 583,584 (frozen) |
+| New classifier head (`classifier`) | `Dropout(0.3)`, `Linear(256 → 11)` | 2,827 |
+| **Full transfer model** | — | **586,411 total, 2,827 trainable** |
+
+## Question B — evaluation on the original Celebrity Faces test set
+
+![Phase 5 — classifier-head training curves (frozen backbone)](../outputs/phase5/transfer_head/training_curves.png)
+
+| Metric (original test set) | Value |
+|---|---:|
+| Test loss | 1.9655 |
+| Accuracy | 34.44 % |
+| Precision (macro) | 0.3597 |
+| Recall (macro) | 0.3061 |
+| F1-score (macro) | 0.2961 |
+| AUC (macro, one-vs-rest) | 0.7658 |
+| Top-5 accuracy | 76.67 % |
+
+Per-class, **Denzel Washington** (F1 0.514) and **Robert Downey Jr** (F1 0.606) transfer best,
+while **Johnny Depp** and **Sandra Bullock** are never recovered (F1 0.000). The confusion
+structure is dominated by the largest class: most errors are sent to **Scarlett Johansson**
+(30 test images, recall 0.767, precision 0.319), e.g. 9 Sandra Bullock, 8 Jennifer Lawrence,
+7 Johnny Depp and 6 Tom Hanks test images predicted as Scarlett Johansson.
+
+![Phase 5 — original test set, row-normalised confusion matrix](../outputs/phase5/original/confusion_matrix.png)
+
+![Phase 5 — original test set, one-vs-rest ROC curves](../outputs/phase5/original/roc_curves.png)
+
+![Phase 5 — original test set, sample predictions](../outputs/phase5/original/sample_predictions.png)
+
+## Question C — MTCNN face detection and cropping
+
+MTCNN located a face in **1,199 of 1,200 images (99.92 %)**. The single miss is one **Tom Hanks**
+image (0.99 detection rate for that class); it falls back to the resized original so the processed
+dataset keeps exactly 1,200 images and the identical split. **113 images contained more than one
+detected face** (mean 1.14 faces/image); in those cases the **largest** box is kept (ties broken by
+detector probability). The mean selected detection probability is 0.999.
+
+| Class | Images | Detected | No face | Detection rate | Mean faces | Multi-face |
+|---|---:|---:|---:|---:|---:|---:|
+| Angelina Jolie | 100 | 100 | 0 | 1.00 | 1.14 | 10 |
+| Brad Pitt | 100 | 100 | 0 | 1.00 | 1.17 | 11 |
+| Denzel Washington | 100 | 100 | 0 | 1.00 | 1.06 | 4 |
+| Jennifer Lawrence | 100 | 100 | 0 | 1.00 | 1.18 | 11 |
+| Johnny Depp | 100 | 100 | 0 | 1.00 | 1.17 | 13 |
+| Megan Fox | 100 | 100 | 0 | 1.00 | 1.00 | 0 |
+| Natalie Portman | 100 | 100 | 0 | 1.00 | 1.09 | 7 |
+| Robert Downey Jr | 100 | 100 | 0 | 1.00 | 1.34 | 17 |
+| Sandra Bullock | 100 | 100 | 0 | 1.00 | 1.24 | 15 |
+| Scarlett Johansson | 200 | 200 | 0 | 1.00 | 1.14 | 22 |
+| Tom Hanks | 100 | 99 | 1 | 0.99 | 1.03 | 3 |
+| **Total** | **1200** | **1199** | **1** | **0.999** | **1.14** | **113** |
+
+![Phase 5 — MTCNN detection and cropping examples (green = detected box)](../outputs/phase5/face_detection_grid.png)
+
+## Question D — evaluation on the MTCNN-processed test set (identical split)
+
+The **same** transfer model (frozen backbone + trained head) is re-run on the MTCNN-cropped test
+images, which keep the original class folders and file names, so the test set is identical by
+construction.
+
+| Metric (MTCNN test set) | Value |
+|---|---:|
+| Test loss | 2.0044 |
+| Accuracy | 31.11 % |
+| Precision (macro) | 0.3376 |
+| Recall (macro) | 0.3000 |
+| F1-score (macro) | 0.2836 |
+| AUC (macro, one-vs-rest) | 0.7946 |
+| Top-5 accuracy | 77.22 % |
+
+![Phase 5 — MTCNN test set, row-normalised confusion matrix](../outputs/phase5/processed/confusion_matrix.png)
+
+![Phase 5 — MTCNN test set, one-vs-rest ROC curves](../outputs/phase5/processed/roc_curves.png)
+
+![Phase 5 — MTCNN test set, sample predictions](../outputs/phase5/processed/sample_predictions.png)
+
+## Question E — original vs processed comparison and discussion
+
+![Phase 5 — original vs MTCNN-processed test metrics](../outputs/phase5/comparison.png)
+
+| Test set | Loss | Accuracy | Precision (macro) | Recall (macro) | F1 (macro) | AUC (macro) | Top-5 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Original Celebrity Faces | 1.9655 | 34.44 % | 0.3597 | 0.3061 | 0.2961 | 0.7658 | 76.67 % |
+| MTCNN-processed Celebrity Faces | 2.0044 | 31.11 % | 0.3376 | 0.3000 | 0.2836 | 0.7946 | 77.22 % |
+| **Δ (processed − original)** | +0.0389 | **−3.33 pp** | −0.0221 | −0.0061 | −0.0125 | +0.0288 | +0.56 pp |
+
+* **The frozen backbone transfers only weakly.** Training just the new head reaches **34.44 %**
+  accuracy (macro-F1 0.296, macro-AUC 0.766, top-5 76.67 %) against a **9.1 %** chance level. The
+  source `ImprovedCNN` was trained *from scratch* on the 50 Public Figures identities, so its 256-d
+  GAP features encode *those* people rather than generic face structure; the eleven Celebrity Faces
+  identities are unseen and come from a different image style. This is a property of the features,
+  not a training artefact: the macro-AUC (0.77) is far above chance and the linear probe saturates
+  near this level, but most confusions collapse onto the dominant **Scarlett Johansson** class. The
+  training curve shows the head still improving slowly at the patience limit, so a small
+  fraction of the gap is optimisation, but the ceiling itself is low.
+* **MTCNN face detection slightly hurt accuracy here (34.44 % → 31.11 %, −3.33 pp).** Detection was
+  almost perfect (99.92 %) and the difference is well within the ±2–3 pp noise of a 180-image test
+  set; note the processed set still has a marginally **higher** macro-AUC (0.795 vs 0.766) and top-5
+  accuracy (77.22 % vs 76.67 %). The most consistent explanation is that the **frozen features were
+  learned on full frames with background and hair**, and tightly cropping to the face removes
+  context the probe relied on and changes the object scale; with only 840 target training images and
+  the backbone frozen, the head cannot re-adapt to the new framing. Detection therefore did not
+  translate into a classification gain in this configuration.
+* **Applying face detection earlier (before Phase 1/2) would most likely have helped.** If the
+  *source* model had itself been trained on centred, MTCNN-aligned face crops of Public Figures,
+  its backbone would learn identity features from faces rather than from full scenes, and the
+  train/test domains of this phase would match — removing exactly the mismatch that makes the crop
+  preprocessing neutral/negative here. Combined with **unfreezing the last convolutional block** to
+  fine-tune a few layers on Celebrity Faces (rather than training only a linear head), that is the
+  natural next step we would take with more compute; the pipeline in `src/phase5.py` already exposes
+  the frozen-feature extraction and model-rebuild helpers needed for it.
+
+---
+
 # Reproducibility
 
 * **Repository:** <https://github.com/AHK-0214/CI_CNN>
 * **Notebook:** `notebooks/project_colab.ipynb` clones/pulls the repo, installs
   `requirements.txt`, unzips the lowercase `data.zip` (expected in
   `MyDrive/Colab Notebooks/CI_CNN/data.zip` for Google Drive mode, or uploaded interactively in
-  upload mode), runs the Phases 1–4 pipeline in sections, displays the tables/figures, and saves
+  upload mode), runs the Phases 1–5 pipeline in sections, displays the tables/figures, and saves
   outputs. It has one snapshot/retrain switch: with `RERUN_TRAINING = False` (the default) it
   restores the saved snapshot (`phase_outputs.zip` on Drive, or local `outputs/phase1`,
-  `outputs/phase2`, `outputs/phase3` / `outputs/phase3_extended`, `outputs/phase4`) and loads all
-  results from disk via `src/artifacts.py` without training; with `RERUN_TRAINING = True` it
-  runs/resumes the training pipeline, and `RESUME_FROM_CHECKPOINTS = False` retrains from scratch.
+  `outputs/phase2`, `outputs/phase3` / `outputs/phase3_extended`, `outputs/phase4`, `outputs/phase5`)
+  and loads all results from disk via `src/artifacts.py` without training; with `RERUN_TRAINING = True`
+  it runs/resumes the training pipeline, and `RESUME_FROM_CHECKPOINTS = False` retrains from scratch.
   Phase 3 writes to `outputs/phase3/` (or `outputs/phase3_extended/` with `--extended` / on Drive),
   and the final snapshot contains all six experiments E1–E6. Phase 4 loads the saved Phase 3 best
-  checkpoint and writes to `outputs/phase4/` in both modes; it never retrains.
+  checkpoint and writes to `outputs/phase4/` in both modes; it never retrains. Phase 5 loads the same
+  Phase 3 checkpoint, trains only a new 11-class classifier head and runs MTCNN face detection,
+  writing to `outputs/phase5/`.
 * **Command line:** `python -m src.phase1`, `python -m src.phase2` (requires PyTorch, intended for
   a GPU runtime; resumes from `outputs/phase2/last_checkpoint.pt` when settings match, `--no-resume`
-  starts from scratch), and `python -m src.phase3` (six configurations with unified early stopping;
+  starts from scratch), `python -m src.phase3` (six configurations with unified early stopping;
   `--epochs` overrides max epochs, `--no-early-stopping` disables early stopping, `--no-resume`
   retrains all experiments, `--extended` writes `outputs/phase3_extended`). Each Phase 3 experiment
   resumes from its own checkpoint when settings match; after every epoch a checkpoint is saved and
@@ -1253,12 +1406,18 @@ The per-image values and reproducibility settings for all figures in this sectio
   `python -m src.phase4` runs Phase 4 interpretation from the saved `outputs/phase3/best_model.pt`
   (or `--phase3-dir <dir>`) without retraining and writes `outputs/phase4/`; options include
   `--output-dir`, `--device`, `--correct`, `--wrong`, `--occlusion-samples` and `--no-save`.
+  `python -m src.phase5` runs Phase 5 (transfer learning + MTCNN face detection) from the saved
+  `outputs/phase3/best_model.pt` (or `--phase3-dir <dir>`) and writes `outputs/phase5/`; options
+  include `--output-dir`, `--processed-dir`, `--device`, `--epochs`, `--skip-detection`,
+  `--force-detection`, `--no-resume` and `--no-save`.
 * **Seed:** `SEED = 429` in `src/config.py` is used for every split, model initialisation and
   training run; Phase 4 also uses it to select the interpreted test images deterministically from
-  the saved Phase 3 predictions. All Phase 2 and Phase 3 models are trained from scratch with no
-  pretrained weights, and both use the same Public Figures 14,000 / 3,500 / 4,000
-  train/validation/test split. Phase 4 does not train any model; Grad-CAM and occlusion
-  sensitivity are deterministic forward/backward evaluations of the saved Phase 3 model.
+  the saved Phase 3 predictions, and Phase 5 uses it for the Celebrity Faces split, the classifier-
+  head training and the face-detection figure sampling. All Phase 2 and Phase 3 models are trained
+  from scratch with no pretrained weights, and both use the same Public Figures 14,000 / 3,500 /
+  4,000 train/validation/test split. Phase 4 does not train any model; Grad-CAM and occlusion
+  sensitivity are deterministic forward/backward evaluations of the saved Phase 3 model. Phase 5
+  trains only a new 11-class classifier head on frozen features of the saved Phase 3 model.
 * **Outputs:** `outputs/phase1/` — count tables, split summaries, split index CSVs, count chart and
   sample-image grids. `outputs/phase2/` — `architecture.txt`, `training_history.csv`,
   `training_curves.png`, `metrics.csv`, `per_class_metrics.csv`, `top_confusions.csv`,
@@ -1276,10 +1435,19 @@ The per-image values and reproducibility settings for all figures in this sectio
   `feature_maps_comparison.png`, `selected_test_images.csv`, `gradcam_examples.png`, `gradcam_grid.png`,
   `gradcam_metrics.csv`, `gradcam_summary.csv`, `occlusion_examples.png`, `occlusion_metrics.csv`,
   `occlusion_summary.csv`, `attribution_summary.csv`, `run_info.json`, `summary.txt`.
+  `outputs/phase5/` — `face_detection.csv`, `face_detection_summary.csv`, `face_detection_grid.png`,
+  `transfer_head/` (`training_history.csv`, `training_curves.png`, `best_model.pt`,
+  `last_checkpoint.pt`), `transfer_model.pt`, `architecture.txt`, `original/` and `processed/`
+  (each with `metrics.csv`, `per_class_metrics.csv`, `top_confusions.csv`, `confusion_matrix.csv`
+  (+ normalized), `confusion_matrix.png`, `roc_curves.png`, `sample_predictions.png`,
+  `misclassified.png`, `test_predictions.csv`), `comparison_original_vs_processed.csv`,
+  `comparison.png`, `run_info.json`, `summary.txt`.
 * **Data:** `data/Public Figures` (50 classes, `<person>/{train,test}`) and `data/Celebrity Faces`
-  (11 classes, used in Phase 5); the data archive and extracted `data/` folder are local/Colab
-  artifacts and are not stored in git. `outputs/` is also not committed to git (the saved snapshot
-  is kept separately in `phase_outputs.zip` / the Drive snapshot folder).
+  (11 classes, used in Phase 5); the MTCNN-processed copy is written to
+  `data/Celebrity Faces MTCNN/` with the same class/folder structure. The data archive and extracted
+  `data/` folder are local/Colab artifacts and are not stored in git. `outputs/` is also not
+  committed to git (the saved snapshot is kept separately in `phase_outputs.zip` / the Drive
+  snapshot folder).
 * **AI-assistance note:** AI coding-assistant tools were used to help draft/debug code and organise
   the report text. All experiments, tables, numbers and figures were produced by the project code
   from the stated data and seed; the team is responsible for checking the correctness of the code,

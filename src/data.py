@@ -84,8 +84,8 @@ def public_figures_classes() -> list[str]:
     return sorted(d.name for d in root.iterdir() if d.is_dir())
 
 
-def celebrity_faces_classes() -> list[str]:
-    root = Path(config.CELEBRITY_FACES_DIR)
+def celebrity_faces_classes(root=None) -> list[str]:
+    root = Path(config.CELEBRITY_FACES_DIR if root is None else root)
     return sorted(d.name for d in root.iterdir() if d.is_dir())
 
 
@@ -104,11 +104,11 @@ def count_public_figures() -> pd.DataFrame:
     return df
 
 
-def count_celebrity_faces() -> pd.DataFrame:
+def count_celebrity_faces(root=None) -> pd.DataFrame:
     """Per-class image counts for the Celebrity Faces dataset."""
-    root = Path(config.CELEBRITY_FACES_DIR)
+    root = Path(config.CELEBRITY_FACES_DIR if root is None else root)
     rows = [{"Class (celebrity)": c, "Images": len(list_images(root / c))}
-            for c in celebrity_faces_classes()]
+            for c in celebrity_faces_classes(root)]
     df = pd.DataFrame(rows)
     df.loc["-- TOTAL --"] = ["-- TOTAL --", df["Images"].sum()]
     return df
@@ -151,18 +151,24 @@ def split_public_figures(val_ratio=None, seed=None) -> dict:
 
 
 def split_celebrity_faces(train_ratio=None, val_ratio=None, test_ratio=None,
-                          seed=None) -> dict:
-    """Stratified train / validation / test split for Celebrity Faces (default 70/15/15)."""
+                          seed=None, root=None) -> dict:
+    """Stratified train / validation / test split for Celebrity Faces (default 70/15/15).
+
+    ``root`` lets callers build the identical split over a processed copy of the
+    dataset (e.g. the MTCNN-cropped images in Phase 5) as long as the class
+    folders and file names match the original dataset.
+    """
     train_ratio = config.CF_TRAIN_RATIO if train_ratio is None else train_ratio
     val_ratio   = config.CF_VAL_RATIO   if val_ratio   is None else val_ratio
     test_ratio  = config.CF_TEST_RATIO  if test_ratio  is None else test_ratio
     seed        = config.SEED if seed is None else seed
+    root        = config.CELEBRITY_FACES_DIR if root is None else root
 
-    classes = celebrity_faces_classes()
+    classes = celebrity_faces_classes(root)
     class_to_idx = {c: i for i, c in enumerate(classes)}
     idx_to_class = {i: c for c, i in class_to_idx.items()}
 
-    items = index_flat(config.CELEBRITY_FACES_DIR)
+    items = index_flat(root)
     X = [p for p, _ in items]
     y = [class_to_idx[c] for _, c in items]
 
