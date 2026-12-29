@@ -1388,7 +1388,10 @@ construction.
   outputs. It has one snapshot/retrain switch: with `RERUN_TRAINING = False` (the default) it
   restores the saved snapshot (`phase_outputs.zip` on Drive, or local `outputs/phase1`,
   `outputs/phase2`, `outputs/phase3` / `outputs/phase3_extended`, `outputs/phase4`, `outputs/phase5`)
-  and loads all results from disk via `src/artifacts.py` without training; with `RERUN_TRAINING = True`
+  and loads all results from disk via `src/artifacts.py` without training; any phase whose saved
+  outputs are missing from the snapshot is run automatically (Phase 2/3 train, Phase 4 interprets
+  the restored Phase 3 model, Phase 5 trains the new head and runs MTCNN) instead of failing; with
+  `RERUN_TRAINING = True`
   it runs/resumes the training pipeline, and `RESUME_FROM_CHECKPOINTS = False` retrains from scratch.
   Phase 3 writes to `outputs/phase3/` (or `outputs/phase3_extended/` with `--extended` / on Drive),
   and the final snapshot contains all six experiments E1–E6. Phase 4 loads the saved Phase 3 best

@@ -138,7 +138,9 @@ The main notebook has a single switch in section 3, `RERUN_TRAINING = False` by 
 missing) and loads the Phase 1–5 tables, metrics, histories and figures from disk via
 `src/artifacts.py` — so re-running the notebook after the final network is trained just displays
 the results.  Phase 4 reads the saved `outputs/phase4/` snapshot and Phase 5 reads the saved
-`outputs/phase5/` snapshot in this mode.  The final Phase 3
+`outputs/phase5/` snapshot in this mode.  If a phase's saved outputs are missing from the
+snapshot, that phase's cell runs it automatically instead of failing (Phase 2/3 train, Phase 4
+interprets the restored Phase 3 model, Phase 5 trains the new head and runs MTCNN).  The final Phase 3
 snapshot is read from `MyDrive/Colab Notebooks/CI_CNN/outputs/phase3_extended/` (with local
 `outputs/phase3_extended/` / `outputs/phase3/` fallbacks).  The final snapshot contains all six
 tuning experiments (E1–E6, including `E2_no_dropout`; older five-experiment snapshots are
