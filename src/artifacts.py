@@ -13,6 +13,7 @@ comparison rebuild, which only imports :mod:`src.phase3` lazily.
 from __future__ import annotations
 
 import json
+import math
 import zipfile
 from pathlib import Path
 
@@ -363,6 +364,104 @@ def load_phase3_outputs(out_dir=None) -> dict:
         "top_confusions": top_confusions,
         "figures": figures,
         "comparison": comparison,
+        "run_info": info,
+        "summary_text": summary_text,
+        "output_dir": str(out),
+        "loaded_from_snapshot": True,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 loader (torch-free)
+# ---------------------------------------------------------------------------
+def _p4_summary_value(df: pd.DataFrame, group: str, col: str,
+                      digits: int = 3) -> str:
+    if "group" not in df.columns or col not in df.columns:
+        return "n/a"
+    match = df[df["group"].astype(str) == group]
+    if not len(match):
+        return "n/a"
+    value = float(match.iloc[0][col])
+    if not math.isfinite(value):
+        return "n/a"
+    return f"{value:.{digits}f}"
+
+
+def load_phase4_outputs(out_dir=None) -> dict:
+    """Load saved Phase 4 interpretation results without recomputing them."""
+    out = _require_dir(out_dir, config.PHASE4_OUTPUT_DIR, "Phase 4")
+    info = _read_json(out / "run_info.json")
+    filter_stats = _read_csv(out / "filter_stats.csv")
+    feature_stats = _read_csv(out / "feature_map_stats.csv")
+    selected = _read_csv(out / "selected_test_images.csv")
+    gradcam_metrics = _read_csv(out / "gradcam_metrics.csv")
+    gradcam_summary = _read_csv(out / "gradcam_summary.csv")
+    occlusion_metrics = _read_csv(out / "occlusion_metrics.csv")
+    occlusion_summary = _read_csv(out / "occlusion_summary.csv")
+    attribution_summary = _read_csv(out / "attribution_summary.csv")
+
+    figures = {}
+    for path in sorted(out.glob("*.png")):
+        figures[path.stem] = _load_image(path)
+    if not figures:
+        raise FileNotFoundError(f"Missing Phase 4 figures in {out}")
+
+    src = info.get("source_model", {}) or {}
+    counts = info.get("selected_counts", {}) or {}
+    val_acc = src.get("best_val_acc")
+    test_acc = src.get("test_acc")
+    val_txt = f"{val_acc * 100:.2f}%" if val_acc is not None else "n/a"
+    test_txt = f"{test_acc * 100:.2f}%" if test_acc is not None else "n/a"
+    counts_line = (
+        f"{counts.get('correct', '?')} correct + "
+        f"{counts.get('misclassified', '?')} misclassified "
+        f"(gradient/feature analysis); {counts.get('occlusion_correct', '?')} "
+        f"correct + {counts.get('occlusion_misclassified', '?')} "
+        "misclassified (occlusion)"
+    )
+    filter_keys = ", ".join(str(l.get("key")) for l in info.get("filter_layers", []))
+    feature_mods = ", ".join(str(l.get("module")) for l in info.get("feature_layers", []))
+
+    summary_text = "\n".join([
+        "Phase 4 - Model interpretation summary (loaded from saved snapshot)",
+        f"Source model           : {src.get('model_class', 'ImprovedCNN')} "
+        f"(best experiment: {src.get('best_experiment')})",
+        f"Checkpoint             : {src.get('checkpoint_path')} "
+        f"(epoch {src.get('best_epoch')}, val acc {val_txt}, test acc {test_txt})",
+        f"Trainable parameters   : {int(src.get('trainable_params', 0)):,}",
+        f"Device                 : {src.get('device', info.get('device'))}",
+        f"Interpretation images  : {counts_line}",
+        f"Filter layers          : {filter_keys}",
+        f"Feature layers         : {feature_mods}",
+        f"Grad-CAM target layer  : {info.get('gradcam_layer')} "
+        "(last conv + ReLU, 14x14x256)",
+        "Grad-CAM central mass (central 60% box, chance = 0.36): "
+        f"correct {_p4_summary_value(gradcam_summary, 'correct', 'cam_central_mass_60')} | "
+        f"misclassified {_p4_summary_value(gradcam_summary, 'misclassified', 'cam_central_mass_60')} | "
+        f"all {_p4_summary_value(gradcam_summary, 'all', 'cam_central_mass_60')}",
+        "Occlusion central share (central 60% box, chance = 0.36): "
+        f"correct {_p4_summary_value(occlusion_summary, 'correct', 'occlusion_central_pos_drop_share_60')} | "
+        f"misclassified {_p4_summary_value(occlusion_summary, 'misclassified', 'occlusion_central_pos_drop_share_60')} | "
+        f"all {_p4_summary_value(occlusion_summary, 'all', 'occlusion_central_pos_drop_share_60')}",
+        "Grad-CAM / occlusion agreement: "
+        f"top-25% mask IoU {_p4_summary_value(occlusion_summary, 'all', 'gradcam_occlusion_top25_iou')} | "
+        f"Pearson r {_p4_summary_value(occlusion_summary, 'all', 'gradcam_occlusion_pearson')}",
+        f"Occlusion sensitivity  : {info.get('occlusion_patch')}x"
+        f"{info.get('occlusion_patch')} patch, stride {info.get('occlusion_stride')} "
+        f"({info.get('occlusion_grid')}), baseline = 0 (grey)",
+        f"Outputs                : {out}",
+    ])
+
+    return {
+        "filter_stats": filter_stats,
+        "feature_stats": feature_stats,
+        "selected": selected,
+        "gradcam_metrics": gradcam_metrics,
+        "gradcam_summary": gradcam_summary,
+        "occlusion_metrics": occlusion_metrics,
+        "occlusion_summary": occlusion_summary,
+        "attribution_summary": attribution_summary,
+        "figures": figures,
         "run_info": info,
         "summary_text": summary_text,
         "output_dir": str(out),

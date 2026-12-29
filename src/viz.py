@@ -307,3 +307,258 @@ def plot_predictions(items, title="Sample predictions", n_cols=4, fontsize=9):
     fig.suptitle(title, fontsize=12)
     fig.tight_layout()
     return fig
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 plots: filters, feature maps, Grad-CAM, occlusion sensitivity
+# ---------------------------------------------------------------------------
+def _rescale01(arr):
+    """Min-max rescale a 2-D array to [0, 1] (zeros when constant)."""
+    arr = np.asarray(arr, dtype=float)
+    lo, hi = float(arr.min()), float(arr.max())
+    if hi - lo < 1e-12:
+        return np.zeros_like(arr)
+    return (arr - lo) / (hi - lo)
+
+
+def _heatmap_overlay(image, heat_norm, cmap="jet", alpha=0.45):
+    """Blend a [0, 1] heatmap over an RGB image in [0, 1]."""
+    image = np.clip(np.asarray(image, dtype=float), 0.0, 1.0)
+    cm = plt.get_cmap(cmap)
+    heat = cm(np.clip(np.asarray(heat_norm, dtype=float), 0.0, 1.0))[..., :3]
+    return np.clip(image * (1.0 - alpha) + heat * alpha, 0.0, 1.0)
+
+
+def plot_filter_grid(kernels, title="", max_filters=32, ncols=8):
+    """
+    Plot 3x3 convolution filters from a ``Conv2d`` weight tensor.
+
+    ``kernels`` has shape ``(out_channels, in_channels, kh, kw)``.  When
+    ``in_channels == 3`` (first layer) each filter is shown as an RGB patch;
+    otherwise the kernel is averaged over its input channels and shown as a
+    diverging heatmap.
+    """
+    kernels = np.asarray(kernels, dtype=float)
+    n_out, n_in, kh, kw = kernels.shape
+    n_show = max(1, min(int(max_filters), n_out))
+    ncols = max(1, min(int(ncols), n_show))
+    nrows = int(np.ceil(n_show / ncols))
+
+    fig, axes = plt.subplots(nrows, ncols, figsize=(ncols * 1.55 + 0.4,
+                                                    nrows * 1.55 + 0.8))
+    axes = np.atleast_1d(axes).reshape(nrows, ncols)
+
+    if n_in == 3:
+        for i in range(nrows * ncols):
+            ax = axes.ravel()[i]
+            ax.axis("off")
+            if i >= n_show:
+                continue
+            rgb = np.transpose(kernels[i], (1, 2, 0))
+            lo, hi = float(rgb.min()), float(rgb.max())
+            rgb = (rgb - lo) / (hi - lo) if hi - lo > 1e-12 else np.zeros_like(rgb)
+            ax.imshow(rgb)
+            ax.set_title(f"f{i}", fontsize=7, pad=1.5)
+        fig.suptitle(title, fontsize=11)
+        fig.tight_layout()
+        return fig
+
+    mean_kernels = kernels[:n_show].mean(axis=1)
+    vmax = float(np.abs(mean_kernels).max())
+    if vmax < 1e-12:
+        vmax = 1.0
+    im = None
+    for i in range(nrows * ncols):
+        ax = axes.ravel()[i]
+        ax.axis("off")
+        if i >= n_show:
+            continue
+        im = ax.imshow(mean_kernels[i], cmap="RdBu_r", vmin=-vmax, vmax=vmax)
+        ax.set_title(f"f{i}", fontsize=7, pad=1.5)
+    if im is not None:
+        fig.colorbar(im, ax=axes.ravel().tolist(), fraction=0.025, pad=0.02,
+                     shrink=0.75, label="Mean kernel weight")
+    fig.suptitle(title, fontsize=11)
+    return fig
+
+
+def plot_filter_norms(items, title="Filter L2 norms per convolution layer"):
+    """Box plot of per-filter L2 norms. ``items`` is a list of ``(label, norms)``."""
+    labels = [str(lbl) for lbl, _ in items]
+    data = [np.asarray(vals, dtype=float) for _, vals in items]
+    fig, ax = plt.subplots(figsize=(max(7.0, 1.7 * len(items) + 2.0), 4.2))
+    ax.boxplot(data, showfliers=False, patch_artist=True,
+               boxprops=dict(facecolor="#9ecae1", alpha=0.85))
+    ax.set_xticks(np.arange(1, len(items) + 1))
+    ax.set_xticklabels(labels, rotation=20, ha="right", fontsize=8.5)
+    ax.set_ylabel("Per-filter L2 norm (log scale)")
+    ax.set_yscale("log")
+    ax.grid(axis="y", alpha=0.3)
+    ax.set_title(title, fontsize=12)
+    fig.tight_layout()
+    return fig
+
+
+def plot_feature_maps(activation, title="", channels=16, ncols=4, cmap="viridis"):
+    """Plot the first ``channels`` feature maps of a ``(C, H, W)`` activation."""
+    activation = np.asarray(activation, dtype=float)
+    c_total, height, width = activation.shape
+    n_show = max(1, min(int(channels), c_total))
+    ncols = max(1, min(int(ncols), n_show))
+    nrows = int(np.ceil(n_show / ncols))
+    fig, axes = plt.subplots(nrows, ncols,
+                             figsize=(ncols * 2.05, nrows * 2.05 + 0.6))
+    axes = np.atleast_1d(axes).reshape(nrows, ncols)
+    for i in range(nrows * ncols):
+        ax = axes.ravel()[i]
+        ax.axis("off")
+        if i >= n_show:
+            continue
+        fmap = activation[i]
+        vmax = float(fmap.max())
+        ax.imshow(fmap, cmap=cmap, vmin=0.0, vmax=vmax if vmax > 0 else 1.0)
+        ax.set_title(f"ch {i}  (max {vmax:.2f})", fontsize=7, pad=1.5)
+    fig.suptitle(title, fontsize=11)
+    fig.tight_layout()
+    return fig
+
+
+def plot_feature_map_comparison(images, layer_maps, layer_titles, image_titles,
+                                title=""):
+    """
+    Grid comparing one spatial map per layer for several test images.
+
+    ``images``: list of H x W x 3 RGB arrays in [0, 1].
+    ``layer_maps``: list (per image) of lists (per layer) of 2-D maps.
+    """
+    images = list(images)
+    n_rows = len(images)
+    n_layers = len(layer_titles)
+    n_cols = 1 + n_layers
+    fig, axes = plt.subplots(n_rows, n_cols,
+                             figsize=(n_cols * 2.5, n_rows * 2.35 + 0.5))
+    axes = np.atleast_2d(axes).reshape(n_rows, n_cols)
+    for r in range(n_rows):
+        axes[r, 0].imshow(np.clip(images[r], 0.0, 1.0))
+        axes[r, 0].set_ylabel(str(image_titles[r]), fontsize=8, rotation=0,
+                              ha="right", va="center", labelpad=10)
+        for c in range(1, n_cols):
+            fmap = np.asarray(layer_maps[r][c - 1], dtype=float)
+            axes[r, c].imshow(fmap, cmap="viridis", vmin=0.0,
+                              vmax=float(fmap.max()) if fmap.max() > 0 else 1.0)
+        for c in range(n_cols):
+            axes[r, c].set_xticks([])
+            axes[r, c].set_yticks([])
+            if r == 0:
+                label = "Input" if c == 0 else str(layer_titles[c - 1])
+                axes[r, c].set_title(label, fontsize=8.5)
+    fig.suptitle(title, fontsize=12)
+    fig.tight_layout()
+    return fig
+
+
+def plot_gradcam_triptych(samples, title="", cmap="jet", alpha=0.45):
+    """
+    One row per sample with three columns: input, Grad-CAM heatmap, overlay.
+
+    ``samples`` is a list of dicts with ``image`` (H x W x 3), ``cam`` (H x W
+    normalised to [0, 1]) and ``title``.
+    """
+    samples = list(samples)
+    n = len(samples)
+    fig, axes = plt.subplots(n, 3, figsize=(9.2, max(2.6, 2.65 * n + 0.5)))
+    axes = np.atleast_2d(axes).reshape(n, 3)
+    for r, item in enumerate(samples):
+        image = np.clip(np.asarray(item["image"], dtype=float), 0.0, 1.0)
+        cam = np.clip(np.asarray(item["cam"], dtype=float), 0.0, 1.0)
+        overlay = _heatmap_overlay(image, cam, cmap=cmap, alpha=alpha)
+        axes[r, 0].imshow(image)
+        axes[r, 1].imshow(cam, cmap=cmap, vmin=0.0, vmax=1.0)
+        axes[r, 2].imshow(overlay)
+        axes[r, 0].set_ylabel(str(item.get("title", "")), fontsize=8,
+                              rotation=0, ha="right", va="center", labelpad=10)
+        for c in range(3):
+            axes[r, c].set_xticks([])
+            axes[r, c].set_yticks([])
+        if r == 0:
+            axes[r, 0].set_title("Input")
+            axes[r, 1].set_title("Grad-CAM")
+            axes[r, 2].set_title("Overlay")
+    fig.suptitle(title, fontsize=12)
+    fig.tight_layout()
+    return fig
+
+
+def plot_gradcam_grid(samples, group_order, group_labels=None, title="",
+                      cmap="jet", alpha=0.45):
+    """Compact grid: one row per group (e.g. correct / misclassified), overlays only."""
+    samples = list(samples)
+    group_order = list(group_order)
+    group_labels = dict(group_labels or {})
+    by_group = {g: [s for s in samples if s.get("group") == g] for g in group_order}
+    n_cols = max([1] + [len(v) for v in by_group.values()])
+    n_rows = len(group_order)
+    fig, axes = plt.subplots(n_rows, n_cols,
+                             figsize=(n_cols * 2.35 + 0.4, n_rows * 2.75 + 0.5))
+    axes = np.atleast_2d(axes).reshape(n_rows, n_cols)
+    for r, group in enumerate(group_order):
+        items = by_group[group]
+        for c in range(n_cols):
+            ax = axes[r, c]
+            if c >= len(items):
+                ax.axis("off")
+                continue
+            item = items[c]
+            overlay = _heatmap_overlay(item["image"], item["cam"],
+                                       cmap=cmap, alpha=alpha)
+            ax.imshow(overlay)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.set_title(str(item.get("title", "")), fontsize=7.2, pad=2)
+        axes[r, 0].set_ylabel(str(group_labels.get(group, group)), fontsize=9,
+                              rotation=0, ha="right", va="center", labelpad=8)
+    fig.suptitle(title, fontsize=12)
+    fig.tight_layout()
+    return fig
+
+
+def plot_occlusion_triptych(samples, title="", cmap="magma", alpha=0.5):
+    """
+    One row per sample: input, occlusion-sensitivity map, overlay.
+
+    ``samples`` is a list of dicts with ``image`` (H x W x 3), ``heatmap``
+    (H x W predicted-class probability drop, positive = important) and ``title``.
+    """
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize
+
+    samples = list(samples)
+    n = len(samples)
+    vmax = max([1e-6] + [float(np.nanmax(np.asarray(s["heatmap"], dtype=float)))
+                         for s in samples])
+    fig, axes = plt.subplots(n, 3, figsize=(9.2, max(2.6, 2.65 * n + 0.5)))
+    axes = np.atleast_2d(axes).reshape(n, 3)
+    for r, item in enumerate(samples):
+        image = np.clip(np.asarray(item["image"], dtype=float), 0.0, 1.0)
+        drop = np.asarray(item["heatmap"], dtype=float)
+        drop_vis = np.clip(drop, 0.0, vmax)
+        overlay = _heatmap_overlay(image, drop_vis / vmax, cmap=cmap, alpha=alpha)
+        axes[r, 0].imshow(image)
+        axes[r, 1].imshow(drop_vis, cmap=cmap, vmin=0.0, vmax=vmax)
+        axes[r, 2].imshow(overlay)
+        axes[r, 0].set_ylabel(str(item.get("title", "")), fontsize=8,
+                              rotation=0, ha="right", va="center", labelpad=10)
+        for c in range(3):
+            axes[r, c].set_xticks([])
+            axes[r, c].set_yticks([])
+        if r == 0:
+            axes[r, 0].set_title("Input")
+            axes[r, 1].set_title("Occlusion sensitivity")
+            axes[r, 2].set_title("Overlay")
+    fig.suptitle(title, fontsize=12)
+    fig.tight_layout(rect=(0, 0, 0.92, 1))
+    sm = ScalarMappable(norm=Normalize(vmin=0.0, vmax=vmax), cmap=cmap)
+    sm.set_array([])
+    fig.colorbar(sm, ax=axes.ravel().tolist(), fraction=0.025, pad=0.02,
+                 shrink=0.7, label="Predicted-class probability drop")
+    return fig

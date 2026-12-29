@@ -1,4 +1,4 @@
-# Phase 1–3 Report — Face Recognition with Convolutional Neural Networks
+# Phase 1–4 Report — Face Recognition with Convolutional Neural Networks
 
 **Computational Intelligence Course Project — Ferdowsi University of Mashhad, Department of Computer Engineering**
 
@@ -7,10 +7,11 @@
 All numbers, tables and figures in this report are produced by `notebooks/project_colab.ipynb`, which
 clones the project repository and runs the modules in `src/` from the two datasets and the fixed seed
 recorded in `src/config.py` (`SEED = 429`). With `RERUN_TRAINING = False` (the default) the notebook
-loads the saved snapshot (`outputs/phase1`, `outputs/phase2`, `outputs/phase3`, or the Google Drive
-snapshot) and displays the same results without retraining; with `RERUN_TRAINING = True` it resumes
-or re-runs the training modules. Re-running the notebook regenerates every number and figure used
-here. The project repository is <https://github.com/AHK-0214/CI_CNN>.
+loads the saved snapshot (`outputs/phase1`, `outputs/phase2`, `outputs/phase3`, `outputs/phase4`, or
+the Google Drive snapshot) and displays the same results without retraining; Phase 4 model
+interpretation always reuses the saved Phase 3 checkpoint and never retrains. With
+`RERUN_TRAINING = True` the notebook resumes or re-runs the training modules. Re-running the
+notebook regenerates every number and figure used here. The project repository is <https://github.com/AHK-0214/CI_CNN>.
 
 ---
 
@@ -915,20 +916,332 @@ saved in `outputs/phase3/test_predictions.csv`.
 
 ---
 
+# Phase 4 — Model interpretation (10 points)
+
+This phase interprets the **saved best Phase 3 model** (`ImprovedCNN`, experiment
+`E6_no_augmentation`, 596,434 trainable parameters, best epoch 60, validation accuracy 98.66 %,
+test accuracy 93.20 %) **without retraining and without modifying its weights**.
+`src.phase4.run_phase4` loads `outputs/phase3/best_model.pt`, runs the model in evaluation mode
+and writes all interpretation results to `outputs/phase4/`:
+
+* **Convolution filters** — 3×3 kernels from early, middle and late convolution layers, plus
+  per-layer weight statistics and per-filter L2-norm distributions (`filter_stats.csv`,
+  `filters_*.png`, `filter_norms.png`);
+* **Feature maps** — ReLU activations extracted with forward hooks at six layers from block 1 to
+  block 4 (`feature_maps_*.png`, `feature_maps_comparison.png`, `feature_map_stats.csv`);
+* **Grad-CAM** — gradient-weighted class-activation maps for the predicted class on 6 correctly
+  classified and 6 misclassified Public Figures test images (`gradcam_examples.png`,
+  `gradcam_grid.png`, `gradcam_metrics.csv`, `gradcam_summary.csv`);
+* **Occlusion sensitivity** — a model-agnostic perturbation attribution on 6 of those test images
+  (`occlusion_examples.png`, `occlusion_metrics.csv`, `occlusion_summary.csv`), which also serves
+  as the second attribution method and lets us measure how well two independent explanation
+  methods agree (`attribution_summary.csv`).
+
+SHAP is not installed in the project environment, so **occlusion sensitivity** is used together
+with Grad-CAM as the dependency-free, deterministic second explanation method (the assignment
+allows Grad-CAM or SHAP; comparing Grad-CAM with a second, model-agnostic method strengthens the
+analysis). The selected images, settings and summary are saved in `outputs/phase4/` (`run_info.json`,
+`summary.txt`).
+
+## Question A — Visualising filters and feature maps
+
+### Convolution filters across depth
+
+Five convolution layers are inspected, one or two per depth stage. For the first layer
+(`features.0`, which receives the three RGB channels) every 3×3 filter is plotted directly as an
+RGB patch. Deeper layers receive 32–128 input channels, so a single 3×3 kernel cannot be shown as
+one RGB image; each kernel is averaged over its input channels and displayed as a diverging
+heatmap (blue = negative mean weight, red = positive). `outputs/phase4/filter_stats.csv` stores
+the full statistics (mean, standard deviation, minimum, maximum, fraction of near-zero weights and
+per-filter L2 norms):
+
+| Stage | Layer | Module | In → Out | Filters | Weight std | Fraction abs(w) < 0.01 | Mean filter L2 (min–max) |
+|---|---|---|---:|---:|---:|---:|---:|
+| Early | Block 1 · Conv1 (stride 2) | `features.0` | 3 → 32 | 32 | 0.1636 | 4.17 % | 0.842 (0.490–0.981) |
+| Early | Block 1 · Conv2 | `features.3` | 32 → 32 | 32 | 0.1298 | 6.46 % | 2.200 (1.917–2.439) |
+| Middle | Block 2 · Conv1 | `features.8` | 32 → 64 | 64 | 0.1341 | 6.98 % | 2.304 (1.467–2.839) |
+| Middle | Block 3 · Conv2 | `features.19` | 128 → 128 | 128 | 0.1040 | 7.83 % | 3.641 (3.125–3.957) |
+| Late | Block 4 · Conv1 | `features.24` | 128 → 256 | 256 | 0.0674 | 13.93 % | 2.289 (2.050–2.504) |
+
+The first 32 filters of each selected layer are shown below (the late layer actually has 256
+filters; 32 of them are displayed).
+
+![Phase 4 — early filters, block 1 conv1 (RGB patches)](../outputs/phase4/filters_early_block1_conv1.png)
+
+![Phase 4 — early filters, block 1 conv2 (mean over 32 input channels)](../outputs/phase4/filters_early_block1_conv2.png)
+
+![Phase 4 — middle filters, block 2 conv1 (mean over 32 input channels)](../outputs/phase4/filters_middle_block2_conv1.png)
+
+![Phase 4 — middle filters, block 3 conv2 (mean over 128 input channels)](../outputs/phase4/filters_middle_block3_conv2.png)
+
+![Phase 4 — late filters, block 4 conv1 (mean over 128 input channels)](../outputs/phase4/filters_late_block4_conv1.png)
+
+![Phase 4 — per-filter L2 norms across the five convolution layers](../outputs/phase4/filter_norms.png)
+
+**What patterns the filters capture.** In the first-layer RGB patches (`features.0`) several
+kernels are clearly **oriented gradients or edge detectors** (horizontal, vertical and diagonal
+transitions between dark and bright rows/columns), others are **colour-opponent / centre-surround
+blobs** (one colour in the centre and the opposite colour around it, or bright-vs-dark patches),
+and a few respond to a corner-like or T-junction arrangement of colours. These are the classic
+low-level face-recognition primitives needed to describe eye boundaries, eyebrows, lips, nostrils
+and hair/background contours. In the deeper layers the channel-averaged 3×3 kernels still show
+**structured signed patterns** (opposing positive and negative rows, columns, corners and
+centre-surround shapes), but they look noisier and are much smaller in magnitude. This is expected
+because a deep kernel acts on many abstract input channels whose signs can cancel when averaged:
+the average over input channels is only a visual summary, and the effective operation depends on
+which upstream channels are active for a given image. Quantitatively, the weight standard deviation
+falls from 0.164 in the first layer to 0.067 in block 4 and the fraction of near-zero weights rises
+from 4.2 % to 13.9 %, while L2 norms stay healthy (2.29 on average at block 4). Block 3 conv2 has
+the largest mean filter norm (3.64) and the tightest spread (3.12–3.96), whereas block 2 conv1 has
+the widest spread (1.47–2.84). None of the kernels has collapsed to zero, and even the late layer
+keeps 86 % of its weights above 0.01 in magnitude.
+
+### Feature maps across depth
+
+Forward hooks capture ReLU activations at six layers, spanning early (`features.2`, `features.5`),
+middle (`features.13`, `features.18`, `features.21`) and late (`features.26`) depth. Statistics
+were averaged over the 12 selected test images (6 correctly classified + 6 misclassified; Section
+B below):
+
+| Stage | Layer | Module | Shape (C × H × W) | Positive frac. | Near-zero frac. | Mean activation | Mean max | Channel-mean std |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| Early | Block 1 · Conv1 + ReLU | `features.2` | 32 × 112 × 112 | 0.419 | 0.644 | 0.264 | 12.92 | 0.272 |
+| Early | Block 1 · Conv2 + ReLU | `features.5` | 32 × 112 × 112 | 0.335 | 0.713 | 0.195 | 8.53 | 0.088 |
+| Middle | Block 2 · Conv2 + ReLU | `features.13` | 64 × 56 × 56 | 0.260 | 0.764 | 0.118 | 5.27 | 0.063 |
+| Middle | Block 3 · Conv1 + ReLU | `features.18` | 128 × 28 × 28 | 0.173 | 0.848 | 0.046 | 3.66 | 0.028 |
+| Middle | Block 3 · Conv2 + ReLU | `features.21` | 128 × 28 × 28 | 0.007 | 0.994 | 0.001 | 1.23 | 0.002 |
+| Late | Block 4 · Conv1 + ReLU | `features.26` | 256 × 14 × 14 | 0.116 | 0.904 | 0.244 | 23.29 | 0.246 |
+
+`feature_maps_early.png`, `feature_maps_middle.png` and `feature_maps_late.png` show the first 16
+channels for one correctly classified test image (Kate Winslet, test index 2005, predicted with
+probability 1.00); `feature_maps_comparison.png` shows how the channel-mean activation map of four
+test images changes from early to middle to late layers.
+
+![Phase 4 — early feature maps (block 1 conv1 + ReLU, 32 × 112 × 112, first 16 channels)](../outputs/phase4/feature_maps_early.png)
+
+![Phase 4 — middle feature maps (block 3 conv1 + ReLU, 128 × 28 × 28, first 16 channels)](../outputs/phase4/feature_maps_middle.png)
+
+![Phase 4 — late feature maps (block 4 conv1 + ReLU, 256 × 14 × 14, first 16 channels)](../outputs/phase4/feature_maps_late.png)
+
+![Phase 4 — channel-mean activation maps for four test images across early / middle / late layers](../outputs/phase4/feature_maps_comparison.png)
+
+**What the feature maps show.** Early feature maps are **dense, high-resolution and
+edge/texture-like**: at 112 × 112 they preserve the face outline, eye sockets, eyebrows, nose,
+lips, teeth, hair strands and earrings. Individual channels are selective to different structures
+— some respond strongly to the eyes, some to the mouth/lips, some to vertical facial contours or
+brightness gradients — while 64–71 % of their entries are near zero. At the middle stages the
+spatial grid shrinks to 56 × 56 and then 28 × 28: the maps become **sparser and more semantic**,
+highlighting the two eye regions and the mouth as coarse blobs, and the channel-mean maps in
+`feature_maps_comparison.png` show the face layout rather than pixel-level texture. At the late
+layer (14 × 14 × 256) only 11.6 % of activations are positive (90.4 % near zero); the channel-mean
+map is a very coarse face template with the strongest responses around the eyes, upper face and
+mouth. One notable observation is that `features.21` (block 3 conv2) is almost completely inactive
+on these images (0.7 % positive, 99.4 % near zero, mean 0.001) — a near-dead ReLU stage after
+BatchNorm — yet block 4 conv1 immediately recovers strong, sparse activations (max 23.29), so the
+network still has a working path to the classifier; this is exactly the kind of insight that
+inspecting feature maps provides.
+
+**Early versus deep features and identity justifiability.** The hierarchy is clearly visible in
+the numbers and pictures: early layers have **high spatial resolution and few channels**
+(112 × 112 × 32) and capture generic, identity-agnostic facial structure shared by all 50 people;
+middle layers trade resolution for channels (28 × 28 × 128) and combine those primitives into
+coarse facial parts and configurations; the late layer is **spatially tiny and wide**
+(14 × 14 × 256) and its channel-mean maps and channel selectivity (channel-mean std 0.246, by far
+the highest) indicate identity-specific, class-relevant combinations. This mirrors the Phase 1
+finding that face shape, eyes/eyebrows and mouth appearance are the discriminative cues for these
+50 identities. The filters and feature maps therefore **justify using a CNN for identity
+recognition**: the network builds a hierarchy from local edges/colour blobs to global face
+structure, and (as shown with Grad-CAM below) its decision evidence sits on facial features rather
+than the background. At the same time, no single filter or feature-map channel "is" a person:
+identity evidence is distributed across many channels and is only assembled by global average
+pooling and the linear classifier, which is consistent with the 93.20 % test accuracy and the
+remaining lookalike confusions reported in Phase 3.
+
+## Question B — Grad-CAM and occlusion sensitivity
+
+### Selected test images and methods
+
+The 12 test images are chosen deterministically (seed 429) from the saved Phase 3
+`outputs/phase3/test_predictions.csv`: six correctly classified images from six distinct
+identities (random class/image choice with the project seed) and the six **most confident
+misclassifications** (highest predicted-class confidence among errors). The first three correct
+and first three misclassified images are also used for occlusion sensitivity (6 images total).
+
+| # | Test index | True label | Predicted label | Confidence | Role | Used for occlusion |
+|---:|---:|---|---|---:|---|---|
+| 1 | 2005 | Kate Winslet | Kate Winslet | 1.0000 | correct | yes |
+| 2 | 83 | Clive Owen | Clive Owen | 0.9999 | correct | yes |
+| 3 | 668 | David Duchovny | David Duchovny | 0.8868 | correct | yes |
+| 4 | 924 | George Clooney | George Clooney | 1.0000 | correct | no |
+| 5 | 961 | Gwyneth Paltrow | Gwyneth Paltrow | 0.9624 | correct | no |
+| 6 | 1969 | Julia Roberts | Julia Roberts | 0.9861 | correct | no |
+| 7 | 1050 | Halle Berry | Salma Hayek | 0.9975 | misclassified | yes |
+| 8 | 1680 | Jessica Simpson | Katherine Heigl | 0.9973 | misclassified | yes |
+| 9 | 2384 | Lindsay Lohan | Jennifer Aniston | 0.9965 | misclassified | yes |
+| 10 | 3361 | Salma Hayek | Kate Winslet | 0.9858 | misclassified | no |
+| 11 | 3225 | Renee Zellweger | Nicole Kidman | 0.9797 | misclassified | no |
+| 12 | 3467 | Sharon Stone | Nicole Kidman | 0.9755 | misclassified | no |
+
+**Grad-CAM** (Selvaraju et al., 2017) is computed for the **predicted class** at the last
+convolution block ReLU (`features.26`, 14 × 14 × 256). For feature maps `A_k` and the gradient of
+the predicted-class logit `y^c` with respect to them, the channel weights are
+`α_k = (1 / Z) Σ_{i,j} ∂y^c / ∂A^k_{i,j}`, the map is
+`L^c = ReLU(Σ_k α_k A_k)`, upsampled bilinearly to 224 × 224 and normalised to [0, 1]. High
+values mark regions whose spatial features support the predicted identity. The model is in
+evaluation mode and hooks/gradients are removed after every image.
+
+**Occlusion sensitivity** slides a 32 × 32 grey patch (normalised value 0, i.e. mid-grey) over the
+224 × 224 input with stride 32, giving a 7 × 7 grid (49 forward passes per image). For each patch
+position the predicted-class probability is recomputed and the **probability drop**
+`p_base − p_occluded` is recorded; positive cells mark regions that support the prediction. The
+upsampled attribution map is compared with the Grad-CAM map (downsampled to the same 7 × 7 grid)
+using the **Pearson correlation** and the **IoU of the top-25 % attribution masks**. The
+**central-box mass** is the share of positive attribution inside the central 60 % × 60 % box
+(columns 3–6 and rows 3–6 of a 7 × 7 grid, or the central 60 % of the 224 × 224 map); for a
+spatially uniform attribution it equals `0.60 × 0.60 = 0.36`.
+
+### Grad-CAM results
+
+![Phase 4 — Grad-CAM triptych (input, Grad-CAM heatmap, overlay) for 2 correct and 2 misclassified test images](../outputs/phase4/gradcam_examples.png)
+
+![Phase 4 — Grad-CAM overlays for all 12 selected test images (top: correct, bottom: misclassified)](../outputs/phase4/gradcam_grid.png)
+
+| Test index | True → Predicted | Confidence | CAM peak (x, y) | Peak distance from centre | Central-box CAM mass (60 %) |
+|---:|---|---:|---|---:|---:|
+| 2005 | Kate Winslet → Kate Winslet | 1.0000 | (0.676, 0.319) | 0.253 | 0.583 |
+| 83 | Clive Owen → Clive Owen | 0.9999 | (0.681, 0.248) | 0.310 | 0.412 |
+| 668 | David Duchovny → David Duchovny | 0.8868 | (0.248, 0.181) | 0.407 | 0.317 |
+| 924 | George Clooney → George Clooney | 1.0000 | (0.252, 0.252) | 0.350 | 0.508 |
+| 961 | Gwyneth Paltrow → Gwyneth Paltrow | 0.9624 | (0.248, 0.324) | 0.308 | 0.473 |
+| 1969 | Julia Roberts → Julia Roberts | 0.9861 | (0.252, 0.324) | 0.304 | 0.656 |
+| 1050 | Halle Berry → Salma Hayek | 0.9975 | (0.752, 0.109) | 0.465 | 0.433 |
+| 1680 | Jessica Simpson → Katherine Heigl | 0.9973 | (0.752, 0.252) | 0.354 | 0.634 |
+| 2384 | Lindsay Lohan → Jennifer Aniston | 0.9965 | (0.819, 0.462) | 0.321 | 0.406 |
+| 3361 | Salma Hayek → Kate Winslet | 0.9858 | (0.462, 0.752) | 0.255 | 0.624 |
+| 3225 | Renee Zellweger → Nicole Kidman | 0.9797 | (0.748, 0.248) | 0.354 | 0.558 |
+| 3467 | Sharon Stone → Nicole Kidman | 0.9755 | (0.319, 0.252) | 0.307 | 0.614 |
+
+Group summary (`gradcam_summary.csv`; coordinates are normalised to [0, 1], centre = (0.5, 0.5)):
+
+| Group | n | Mean confidence | Mean central-box CAM mass (chance 0.36) | Mean peak distance from centre |
+|---|---:|---:|---:|---:|
+| Correct | 6 | 0.9725 | 0.4915 | 0.3220 |
+| Misclassified | 6 | 0.9887 | 0.5446 | 0.3426 |
+| All | 12 | 0.9806 | 0.5181 | 0.3323 |
+
+**Which regions the model uses.** Across all 12 images, **51.8 %** of the Grad-CAM mass lies in
+the central 60 % × 60 % box, well above the 36 % expected for a uniform (spatially uninformative)
+map, and the mean CAM peak is only 0.332 (normalised units) from the image centre. Visually, the
+hot spots are concentrated on the **eyes and eyebrows** (often both eyes), with secondary
+activation on the **mouth/lips and chin**, and little evidence on background corners or image
+borders. For example, Kate Winslet's map highlights both eyes and the mouth; Clive Owen's map
+highlights both eyes almost exclusively; Julia Roberts' map highlights the eyes and lips (and has
+the highest central mass, 0.656). Gwyneth Paltrow's and Sharon Stone's maps focus strongly on one
+eye/eyebrow area with a weaker response on the other eye. This is consistent with a face
+recogniser that reads identity from the eye/brow region and mouth shape — the same cues a person
+would use — rather than from image artefacts.
+
+**Correct versus misclassified images.** The six misclassifications are the model's *most
+confident* errors (mean confidence 0.9887 vs 0.9725 for correct images), so they are deliberately
+hard cases. Their Grad-CAM maps still sit on the face (central mass 0.5446, even slightly higher
+than 0.4915 for correct images; mean peak distance 0.343 vs 0.322) and mostly highlight eyes and
+eyebrows (e.g. Jessica Simpson → Katherine Heigl on both eyes, Halle Berry → Salma Hayek on the
+eyes and brow). Thus the errors are **not** caused by the model looking at the background or at
+spurious corners; the network looks at the right facial regions but maps the facial appearance to
+the wrong identity — exactly the lookalike confusions observed in Phase 3 (Lindsay Lohan →
+Jennifer Aniston; Renee Zellweger and Sharon Stone → Nicole Kidman; Salma Hayek → Kate Winslet).
+Two of the misclassified maps (Salma Hayek → Kate Winslet, peak at (0.462, 0.752), and Lindsay
+Lohan → Jennifer Aniston, peak at (0.819, 0.462)) put their strongest activation on the mouth or
+on the visible eye beside the hair fringe, showing that a wrong identity can be driven by a subset
+of facial features rather than by the whole face.
+
+### Occlusion sensitivity results and agreement with Grad-CAM
+
+![Phase 4 — occlusion sensitivity triptych (input, predicted-class probability drop, overlay) for 3 correct and 3 misclassified test images](../outputs/phase4/occlusion_examples.png)
+
+| Test index | True → Predicted | Confidence / base prob. | Max probability drop | Mean positive drop | Fraction of positive cells | Central-box positive-drop share (60 %) | Pearson r vs Grad-CAM | Top-25 % mask IoU |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 2005 | Kate Winslet → Kate Winslet | 1.0000 | 0.0013 | 0.0000 | 0.612 | 0.574 | 0.446 | 0.500 |
+| 83 | Clive Owen → Clive Owen | 0.9999 | 0.0256 | 0.0009 | 0.673 | 0.590 | 0.548 | 0.733 |
+| 668 | David Duchovny → David Duchovny | 0.8868 | 0.7259 | 0.0771 | 0.612 | 0.277 | 0.687 | 0.529 |
+| 1050 | Halle Berry → Salma Hayek | 0.9975 | 0.0840 | 0.0066 | 0.694 | 0.445 | 0.156 | 0.368 |
+| 1680 | Jessica Simpson → Katherine Heigl | 0.9973 | 0.0823 | 0.0044 | 0.653 | 0.394 | 0.575 | 0.368 |
+| 2384 | Lindsay Lohan → Jennifer Aniston | 0.9965 | 0.0316 | 0.0028 | 0.796 | 0.440 | 0.836 | 0.444 |
+
+Group summary (`occlusion_summary.csv`):
+
+| Group | n | Mean confidence | Mean max probability drop | Mean positive drop | Central-box positive-drop share (chance 0.36) | Pearson r vs Grad-CAM | Top-25 % mask IoU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Correct | 3 | 0.9622 | 0.2510 | 0.0260 | 0.4803 | 0.5601 | 0.5876 |
+| Misclassified | 3 | 0.9971 | 0.0660 | 0.0046 | 0.4259 | 0.5225 | 0.3938 |
+| All | 6 | 0.9797 | 0.1585 | 0.0153 | 0.4531 | 0.5413 | 0.4907 |
+
+**What occlusion shows.** Positive-drop attribution is again concentrated in the central face:
+**45.3 %** of the positive drop lies in the central 60 % × 60 % box (chance 0.36), and 67.4 % of
+the 49 patch positions have a positive drop on average, meaning hiding most individual patches
+slightly reduces the predicted-class probability. The clearest localisation is for **David
+Duchovny** (confidence 0.8868, the least saturated sample): occluding the top-left
+forehead/hairline patch drops the predicted-class probability by **0.726**, the largest single
+effect in the study, and the map is dominated by that patch (central share only 0.277). For the
+very confident samples (confidence ≥ 0.9965) the maximum probability drop is small (0.0013–0.0840)
+even when the identity of the peak region matches Grad-CAM, because the softmax probability is
+already saturated near 1.0 and has little room to fall; the `occlusion_examples.png` rows for
+Kate Winslet and Clive Owen therefore look almost black even though the relative 7 × 7 pattern
+still has structure. The occlusion map should be read as a **coarse, probability-scale**
+sensitivity measure (7 × 7 blocks of 32 × 32 pixels), not as a pixel-accurate segmentation.
+
+**Agreement between Grad-CAM and occlusion.** The two explanation methods agree moderately:
+across the 6 images the mean Pearson correlation between the Grad-CAM and occlusion grids is
+**0.541** (correct 0.560, misclassified 0.523) and the mean top-25 % attribution-mask IoU is
+**0.491** (correct 0.588, misclassified 0.394). Agreement is strongest where probabilities are
+not saturated and the attribution is spatially structured — Lindsay Lohan → Jennifer Aniston
+(r = 0.836), David Duchovny (r = 0.687) and Clive Owen (IoU = 0.733) — and weakest for Halle Berry
+→ Salma Hayek (r = 0.156). Because both methods highlight the eye/face region more than chance
+while differing in the fine pattern, the safest conclusion is that **both converge on the central
+face as the main evidence region, with Grad-CAM giving smoother, more eye-focused maps and
+occlusion giving coarser, occasionally corner-dominated or saturation-limited maps**.
+
+### What the interpretation shows and its limitations
+
+* **Identity evidence is facial and hierarchical.** Filters progress from colour/edge primitives
+  to abstract signed patterns; feature maps progress from detailed, dense face contours to sparse,
+  coarse face-layout representations; Grad-CAM and occlusion both place most attribution on the
+  eyes/eyebrows and mouth in the central face. This supports that the 93.20 % test accuracy comes
+  from facial structure, not background shortcuts.
+* **Misclassifications are face-driven, not background-driven.** The most confident errors have
+  central-face attribution comparable to (even slightly higher than) correct images; they appear
+  to be genuine lookalike confusions among identities with similar appearance, consistent with
+  the Phase 3 confusion analysis.
+* **Limitations.** The attribution study covers 12 images for Grad-CAM and 6 for occlusion from a
+  single model and single training seed; the misclassified set is the most confident errors (so
+  it is not representative of the full error distribution). Grad-CAM is computed on a 14 × 14
+  grid (each cell spans about 16 × 16 input pixels), occlusion uses a coarse 7 × 7 grid and a grey
+  baseline, and near-saturated probabilities compress occlusion drops. SHAP was not available in
+  the environment; occlusion sensitivity was used instead. Finally, deeper filters are visualised
+  by averaging over input channels, which is only a qualitative summary of their true multi-channel
+  operation.
+
+The per-image values and reproducibility settings for all figures in this section are stored in
+`outputs/phase4/` (`selected_test_images.csv`, `filter_stats.csv`, `feature_map_stats.csv`,
+`gradcam_metrics.csv`, `gradcam_summary.csv`, `occlusion_metrics.csv`, `occlusion_summary.csv`,
+`attribution_summary.csv`, `run_info.json`, `summary.txt`).
+---
+
 # Reproducibility
 
 * **Repository:** <https://github.com/AHK-0214/CI_CNN>
 * **Notebook:** `notebooks/project_colab.ipynb` clones/pulls the repo, installs
   `requirements.txt`, unzips the lowercase `data.zip` (expected in
   `MyDrive/Colab Notebooks/CI_CNN/data.zip` for Google Drive mode, or uploaded interactively in
-  upload mode), runs the Phase 1–3 pipeline in one section, displays the tables/figures, and saves
+  upload mode), runs the Phases 1–4 pipeline in sections, displays the tables/figures, and saves
   outputs. It has one snapshot/retrain switch: with `RERUN_TRAINING = False` (the default) it
   restores the saved snapshot (`phase_outputs.zip` on Drive, or local `outputs/phase1`,
-  `outputs/phase2`, `outputs/phase3` / `outputs/phase3_extended`) and loads all results from disk
-  via `src/artifacts.py` without training; with `RERUN_TRAINING = True` it runs/resumes the
-  training pipeline, and `RESUME_FROM_CHECKPOINTS = False` retrains from scratch. Phase 3 writes
-  to `outputs/phase3/` (or `outputs/phase3_extended/` with `--extended` / on Drive), and the final
-  snapshot contains all six experiments E1–E6.
+  `outputs/phase2`, `outputs/phase3` / `outputs/phase3_extended`, `outputs/phase4`) and loads all
+  results from disk via `src/artifacts.py` without training; with `RERUN_TRAINING = True` it
+  runs/resumes the training pipeline, and `RESUME_FROM_CHECKPOINTS = False` retrains from scratch.
+  Phase 3 writes to `outputs/phase3/` (or `outputs/phase3_extended/` with `--extended` / on Drive),
+  and the final snapshot contains all six experiments E1–E6. Phase 4 loads the saved Phase 3 best
+  checkpoint and writes to `outputs/phase4/` in both modes; it never retrains.
 * **Command line:** `python -m src.phase1`, `python -m src.phase2` (requires PyTorch, intended for
   a GPU runtime; resumes from `outputs/phase2/last_checkpoint.pt` when settings match, `--no-resume`
   starts from scratch), and `python -m src.phase3` (six configurations with unified early stopping;
@@ -937,9 +1250,15 @@ saved in `outputs/phase3/test_predictions.csv`.
   resumes from its own checkpoint when settings match; after every epoch a checkpoint is saved and
   after every finished experiment its best checkpoint is evaluated on test and
   `experiments_summary.csv`, `experiments_summary.png` and `progress.md` are updated.
+  `python -m src.phase4` runs Phase 4 interpretation from the saved `outputs/phase3/best_model.pt`
+  (or `--phase3-dir <dir>`) without retraining and writes `outputs/phase4/`; options include
+  `--output-dir`, `--device`, `--correct`, `--wrong`, `--occlusion-samples` and `--no-save`.
 * **Seed:** `SEED = 429` in `src/config.py` is used for every split, model initialisation and
-  training run. All Phase 2 and Phase 3 models are trained from scratch with no pretrained
-  weights, and both use the same Public Figures 14,000 / 3,500 / 4,000 train/validation/test split.
+  training run; Phase 4 also uses it to select the interpreted test images deterministically from
+  the saved Phase 3 predictions. All Phase 2 and Phase 3 models are trained from scratch with no
+  pretrained weights, and both use the same Public Figures 14,000 / 3,500 / 4,000
+  train/validation/test split. Phase 4 does not train any model; Grad-CAM and occlusion
+  sensitivity are deterministic forward/backward evaluations of the saved Phase 3 model.
 * **Outputs:** `outputs/phase1/` — count tables, split summaries, split index CSVs, count chart and
   sample-image grids. `outputs/phase2/` — `architecture.txt`, `training_history.csv`,
   `training_curves.png`, `metrics.csv`, `per_class_metrics.csv`, `top_confusions.csv`,
@@ -952,7 +1271,11 @@ saved in `outputs/phase3/test_predictions.csv`.
   `training_curves.png`, `metrics.csv`, `per_class_metrics.csv`, `top_confusions.csv`,
   `confusion_matrix.csv` (+ normalized), `confusion_matrix.png`, `roc_curves.png`,
   `sample_predictions.png`, `misclassified.png`, `test_predictions.csv`, `comparison_with_phase2.csv`,
-  `run_info.json`.
+  `run_info.json`. `outputs/phase4/` — `filter_stats.csv`, `filters_<stage>_<layer>.png` (five
+  filter-grid figures), `filter_norms.png`, `feature_map_stats.csv`, `feature_maps_{early,middle,late}.png`,
+  `feature_maps_comparison.png`, `selected_test_images.csv`, `gradcam_examples.png`, `gradcam_grid.png`,
+  `gradcam_metrics.csv`, `gradcam_summary.csv`, `occlusion_examples.png`, `occlusion_metrics.csv`,
+  `occlusion_summary.csv`, `attribution_summary.csv`, `run_info.json`, `summary.txt`.
 * **Data:** `data/Public Figures` (50 classes, `<person>/{train,test}`) and `data/Celebrity Faces`
   (11 classes, used in Phase 5); the data archive and extracted `data/` folder are local/Colab
   artifacts and are not stored in git. `outputs/` is also not committed to git (the saved snapshot

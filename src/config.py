@@ -119,3 +119,23 @@ PHASE3_TUNING_EPOCHS = {
 PHASE3_EXTENDED_EPOCHS = dict(PHASE3_TUNING_EPOCHS)
 PHASE3_EXTENDED_NAMES = list(PHASE3_TUNING_NAMES)
 PHASE3_EXTENDED_EXPERIMENTS = [dict(e) for e in PHASE3_TUNING_EXPERIMENTS]
+
+# ---- Phase 4: model interpretation (filters, feature maps, Grad-CAM) ------
+PHASE4_OUTPUT_DIR = "outputs/phase4"
+PHASE4_DEVICE = "auto"
+PHASE4_NUM_CORRECT = 6          # correctly classified test images to analyse
+PHASE4_NUM_WRONG = 6            # most confident misclassified test images
+PHASE4_NUM_OCCLUSION = 6        # subset used for occlusion sensitivity (3 + 3)
+PHASE4_FILTER_MAX_SHOW = 32     # filters displayed per convolution layer
+PHASE4_FEATURE_CHANNELS = 16    # feature-map channels displayed per layer
+PHASE4_OCCLUSION_PATCH = 32     # occlusion patch size (pixels)
+PHASE4_OCCLUSION_STRIDE = 32    # occlusion stride -> 7 x 7 grid on 224 x 224
+PHASE4_GRADCAM_LAYER = "features.26"  # last block conv + ReLU (14 x 14 x 256)
+PHASE4_FEATURE_LAYERS = (
+    ("early", "features.2"),    # block 1 conv1 + ReLU (112 x 112 x 32)
+    ("early", "features.5"),    # block 1 conv2 + ReLU (112 x 112 x 32)
+    ("middle", "features.13"),  # block 2 conv2 + ReLU (56 x 56 x 64)
+    ("middle", "features.18"),  # block 3 conv1 + ReLU (28 x 28 x 128)
+    ("middle", "features.21"),  # block 3 conv2 + ReLU (28 x 28 x 128)
+    ("late", "features.26"),    # block 4 conv1 + ReLU (14 x 14 x 256)
+)

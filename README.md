@@ -12,20 +12,23 @@ need frequent edits on Colab (the same pattern as the CI_Clustering project).
 
 ```
 src/
-  config.py    # seed, paths, split ratios, loader settings, Phase 2 & 3 settings + tuning grid
+  config.py    # seed, paths, split ratios, loader settings, Phases 2-4 settings + tuning grid
   data.py      # dataset exploration, train/val/test splitting, DataLoader + augmentation transforms
   model.py     # BaselineCNN (Phase 2) + ImprovedCNN (Phase 3) — from-scratch CNNs, < 1M params
   engine.py    # shared training loop, resume/checkpoint logic, metrics, test evaluation & artifacts
-  artifacts.py # restore saved outputs snapshot + load saved results without retraining
-  viz.py       # plots: sample grids, count charts, training curves, tuning chart, CM, ROC, predictions
+  artifacts.py # restore saved outputs snapshot + load saved results without retraining (Phases 1-4)
+  viz.py       # plots: sample grids, count charts, training curves, tuning chart, CM, ROC, predictions,
+               #        filters, feature maps, Grad-CAM and occlusion sensitivity
   phase1.py    # Phase 1 — dataset exploration & preparation
   phase2.py    # Phase 2 — baseline CNN: training, test evaluation & analysis outputs
   phase3.py    # Phase 3 — improved CNN, hyperparameter tuning grid, comparison with Phase 2
+  phase4.py    # Phase 4 — model interpretation: filters, feature maps, Grad-CAM, occlusion sensitivity
 notebooks/
-  project_colab.ipynb        # clones the repo and runs Phases 1-3 on Colab (with a snapshot / retrain switch)
+  project_colab.ipynb        # clones the repo and runs Phases 1-4 on Colab (with a snapshot / retrain switch)
 data/          # datasets (not in git - ~366 MB)
 docs/          # assignment PDF and reports
-outputs/       # each phase's output (not in git): outputs/phase1, phase2, phase3 (phase3_extended on Colab/Drive)
+outputs/       # each phase's output (not in git): outputs/phase1, phase2, phase3, phase4
+               # (phase3_extended on Colab/Drive)
 ```
 
 ## Datasets
@@ -53,6 +56,7 @@ pip install -r requirements.txt
 python -m src.phase1
 python -m src.phase2          # requires PyTorch; trains the baseline CNN
 python -m src.phase3          # Phase 3: six tuning configurations with unified early stopping
+python -m src.phase4          # Phase 4: interpret saved Phase 3 model (no retraining)
 ```
 
 Phase 1 outputs (tables as `.csv`, figures as `.png`, split indices as `.csv`) are written to
@@ -90,18 +94,32 @@ is evaluated on the test set (artifacts stored in `experiments/<name>/`) and the
 `experiments_summary.csv`, `experiments_summary.png` and `progress.md` are updated, so an
 interrupted run keeps all completed experiments.
 
-Or on Colab: open `notebooks/project_colab.ipynb` for Phases 1–3; it clones the repo, installs
+Or on Colab: open `notebooks/project_colab.ipynb` for Phases 1–4; it clones the repo, installs
 the requirements, prepares the data and runs the pipelines.
+
+Phase 4 loads the saved best Phase 3 checkpoint (`outputs/phase3/best_model.pt`, i.e.
+`E6_no_augmentation`) **without retraining** and writes interpretation artifacts to
+`outputs/phase4/`: convolution filter grids and per-layer filter statistics/norms
+(`filters_*.png`, `filter_norms.png`, `filter_stats.csv`), ReLU feature maps and activation
+statistics (`feature_maps_*.png`, `feature_map_stats.csv`), Grad-CAM localisation for 6 correct +
+6 misclassified test images (`gradcam_*.png`, `gradcam_metrics.csv`, `gradcam_summary.csv`), and
+occlusion sensitivity on 6 of those images with Grad-CAM agreement metrics
+(`occlusion_*.png`, `occlusion_*.csv`, `attribution_summary.csv`, `run_info.json`, `summary.txt`).
+The interpreted test images are selected deterministically from the saved Phase 3
+`test_predictions.csv` using the project seed. SHAP is not installed in the project environment,
+so occlusion sensitivity is used as the second, model-agnostic attribution method. Run
+`python -m src.phase4` after Phase 3 (options: `--phase3-dir`, `--output-dir`, `--device`,
+`--correct`, `--wrong`, `--occlusion-samples`, `--no-save`).
 
 ### Saved snapshot switch (`RERUN_TRAINING`)
 
 The main notebook has a single switch in section 3, `RERUN_TRAINING = False` by default.  With
 `False` the notebook **does not train anything**: it restores the saved snapshot (extracting
 `phase_outputs.zip` from `MyDrive/Colab Notebooks/CI_CNN/` when local `outputs/` folders are
-missing) and loads the Phase 1–3 tables, metrics, histories and figures from disk via
+missing) and loads the Phase 1–4 tables, metrics, histories and figures from disk via
 `src/artifacts.py` — so re-running the notebook after the final network is trained just displays
-the results.  The final Phase 3 snapshot is read from
-`MyDrive/Colab Notebooks/CI_CNN/outputs/phase3_extended/` (with local
+the results.  Phase 4 reads the saved `outputs/phase4/` snapshot in this mode.  The final Phase 3
+snapshot is read from `MyDrive/Colab Notebooks/CI_CNN/outputs/phase3_extended/` (with local
 `outputs/phase3_extended/` / `outputs/phase3/` fallbacks).  The final snapshot contains all six
 tuning experiments (E1–E6, including `E2_no_dropout`; older five-experiment snapshots are
 accepted and the E2 row is merged from another snapshot when available).  Set
@@ -169,6 +187,21 @@ checkpoint is saved; after every finished experiment its best checkpoint is eval
 test set (metrics, confusion matrix, ROC, predictions stored in `experiments/<name>/`) and the
 shared `experiments_summary.csv`, `experiments_summary.png` and `progress.md` are updated.  The
 final comparison table has two rows (Phase 2 baseline and the final Phase 3 model).
+
+## Phase 4 at a glance
+
+* Interprets the saved Phase 3 winner (`E6_no_augmentation`, 93.20 % test accuracy) **without
+  retraining or changing weights**.
+* **Filters:** five convolution layers across early/middle/late depth; first-layer RGB kernels and
+  channel-averaged deeper kernels, per-layer weight statistics and per-filter L2 norms.
+* **Feature maps:** ReLU activations from block 1 to block 4, with statistics showing the expected
+  hierarchy (high-resolution dense edge maps early → sparse, wide, coarse face-layout maps late).
+* **Grad-CAM:** predicted-class maps for 6 correct + 6 misclassified test images (mean central-face
+  mass 0.518 vs 0.36 chance; 0.491 correct, 0.545 misclassified), showing that errors are
+  face-driven lookalike confusions rather than background shortcuts.
+* **Occlusion sensitivity:** 32×32 grey patch, stride 32 (7×7 grid), on 3 correct + 3
+  misclassified images; mean central positive-drop share 0.453 (chance 0.36) and moderate agreement
+  with Grad-CAM (Pearson r = 0.541, top-25 % mask IoU = 0.491).
 
 ## Phases
 
