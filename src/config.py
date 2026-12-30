@@ -131,6 +131,8 @@ PHASE4_FEATURE_CHANNELS = 16    # feature-map channels displayed per layer
 PHASE4_OCCLUSION_PATCH = 32     # occlusion patch size (pixels)
 PHASE4_OCCLUSION_STRIDE = 32    # occlusion stride -> 7 x 7 grid on 224 x 224
 PHASE4_GRADCAM_LAYER = "features.26"  # last block conv + ReLU (14 x 14 x 256)
+                                      # (dropout>0 variant; actual index is resolved
+                                      # from the loaded model in src/phase4.py)
 PHASE4_FEATURE_LAYERS = (
     ("early", "features.2"),    # block 1 conv1 + ReLU (112 x 112 x 32)
     ("early", "features.5"),    # block 1 conv2 + ReLU (112 x 112 x 32)

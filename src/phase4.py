@@ -54,6 +54,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 import matplotlib.pyplot as plt
 from PIL import Image
@@ -64,34 +65,80 @@ from .engine import get_device, set_seed
 
 
 # ---------------------------------------------------------------------------
-# Layer specifications (indices refer to ImprovedCNN.features)
+# Layer specifications
 # ---------------------------------------------------------------------------
+# The baseline and improved models share the same 4-block, 7-convolution
+# backbone, but the improved model inserts a ``Dropout2d`` after each block when
+# ``dropout > 0``.  The saved best Phase 3 model can be either variant (e.g.
+# ``E2_no_dropout`` has *no* dropout layers), so hardcoding ``features.{i}``
+# indices is fragile -- in the no-dropout variant those indices point at
+# BatchNorm/MaxPool instead of convolutions.  The specs below therefore select
+# the k-th convolution (0-based) and the ReLU that follows it, and the concrete
+# module names are resolved from the loaded model by
+# :func:`resolve_filter_layers` / :func:`resolve_feature_layers`.
+#
+#   0 = block 1 conv 1 (3 -> 32, stride 2)    4 = block 3 conv 1 (64 -> 128)
+#   1 = block 1 conv 2 (32 -> 32)             5 = block 3 conv 2 (128 -> 128)
+#   2 = block 2 conv 1 (32 -> 64)             6 = block 4 conv 1 (128 -> 256)
+#   3 = block 2 conv 2 (64 -> 64)
 FILTER_LAYERS = [
-    {"stage": "early", "key": "early_block1_conv1", "module": "features.0",
+    {"stage": "early", "key": "early_block1_conv1", "conv": 0,
      "label": "Block 1 - Conv1 (3 -> 32, stride 2)"},
-    {"stage": "early", "key": "early_block1_conv2", "module": "features.3",
+    {"stage": "early", "key": "early_block1_conv2", "conv": 1,
      "label": "Block 1 - Conv2 (32 -> 32)"},
-    {"stage": "middle", "key": "middle_block2_conv1", "module": "features.8",
+    {"stage": "middle", "key": "middle_block2_conv1", "conv": 2,
      "label": "Block 2 - Conv1 (32 -> 64)"},
-    {"stage": "middle", "key": "middle_block3_conv2", "module": "features.19",
+    {"stage": "middle", "key": "middle_block3_conv2", "conv": 5,
      "label": "Block 3 - Conv2 (128 -> 128)"},
-    {"stage": "late", "key": "late_block4_conv1", "module": "features.24",
+    {"stage": "late", "key": "late_block4_conv1", "conv": 6,
      "label": "Block 4 - Conv1 (128 -> 256)"},
 ]
 
 _FEATURE_META = {
-    "features.2": ("early_block1_conv1", "Block 1 Conv1 + ReLU"),
-    "features.5": ("early_block1_conv2", "Block 1 Conv2 + ReLU"),
-    "features.13": ("middle_block2_conv2", "Block 2 Conv2 + ReLU"),
-    "features.18": ("middle_block3_conv1", "Block 3 Conv1 + ReLU"),
-    "features.21": ("middle_block3_conv2", "Block 3 Conv2 + ReLU"),
-    "features.26": ("late_block4_conv1", "Block 4 Conv1 + ReLU"),
+    0: ("early_block1_conv1", "Block 1 Conv1 + ReLU"),
+    1: ("early_block1_conv2", "Block 1 Conv2 + ReLU"),
+    3: ("middle_block2_conv2", "Block 2 Conv2 + ReLU"),
+    4: ("middle_block3_conv1", "Block 3 Conv1 + ReLU"),
+    5: ("middle_block3_conv2", "Block 3 Conv2 + ReLU"),
+    6: ("late_block4_conv1", "Block 4 Conv1 + ReLU"),
 }
-FEATURE_LAYERS = [
-    {"stage": stage, "module": module,
-     "key": _FEATURE_META[module][0], "label": _FEATURE_META[module][1]}
-    for stage, module in config.PHASE4_FEATURE_LAYERS
+FEATURE_SPECS = [
+    {"stage": stage, "conv": conv,
+     "key": _FEATURE_META[conv][0], "label": _FEATURE_META[conv][1]}
+    for stage, conv in (("early", 0), ("early", 1), ("middle", 3),
+                        ("middle", 4), ("middle", 5), ("late", 6))
 ]
+# Backwards-compatible alias; concrete module names are resolved at runtime.
+FEATURE_LAYERS = FEATURE_SPECS
+GRADCAM_CONV = 6  # last block conv + ReLU (14 x 14 x 256)
+
+
+def _layer_names(model, kind: str) -> list:
+    """``features.{i}`` names of every Conv2d ('conv') or ReLU ('relu') child."""
+    names = []
+    for name, module in model.features.named_children():
+        if kind == "conv" and isinstance(module, nn.Conv2d):
+            names.append(f"features.{name}")
+        elif kind == "relu" and isinstance(module, nn.ReLU):
+            names.append(f"features.{name}")
+    return names
+
+
+def resolve_filter_layers(model) -> list:
+    """Filter specs with ``module`` resolved to this model's conv layer names."""
+    convs = _layer_names(model, "conv")
+    return [{**spec, "module": convs[spec["conv"]]} for spec in FILTER_LAYERS]
+
+
+def resolve_feature_layers(model) -> list:
+    """Feature specs with ``module`` resolved to this model's ReLU layer names."""
+    relus = _layer_names(model, "relu")
+    return [{**spec, "module": relus[spec["conv"]]} for spec in FEATURE_SPECS]
+
+
+def resolve_gradcam_layer(model) -> str:
+    """``features.{i}`` name of the last block's conv + ReLU for this model."""
+    return _layer_names(model, "relu")[GRADCAM_CONV]
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +339,7 @@ def compute_filter_stats(model) -> tuple[pd.DataFrame, dict]:
     """Per-layer weight statistics and per-filter L2 norms for conv layers."""
     rows = []
     norms = {}
-    for spec in FILTER_LAYERS:
+    for spec in resolve_filter_layers(model):
         conv = model.get_submodule(spec["module"])
         w = conv.weight.detach().cpu().numpy().astype(float)
         flat = w.reshape(w.shape[0], -1)
@@ -323,7 +370,8 @@ def compute_filter_stats(model) -> tuple[pd.DataFrame, dict]:
 def build_filter_figures(model, filter_stats, filter_norms) -> dict:
     """Plot filter grids for every selected layer + filter-norm box plot."""
     figs = {}
-    for spec in FILTER_LAYERS:
+    specs = resolve_filter_layers(model)
+    for spec in specs:
         conv = model.get_submodule(spec["module"])
         w = conv.weight.detach().cpu().numpy().astype(float)
         n_show = min(config.PHASE4_FILTER_MAX_SHOW, w.shape[0])
@@ -336,7 +384,7 @@ def build_filter_figures(model, filter_stats, filter_norms) -> dict:
         )
         figs[f"filters_{spec['key']}"] = viz.plot_filter_grid(
             w, title=title, max_filters=config.PHASE4_FILTER_MAX_SHOW)
-    items = [(spec["key"], filter_norms[spec["key"]]) for spec in FILTER_LAYERS]
+    items = [(spec["key"], filter_norms[spec["key"]]) for spec in specs]
     figs["filter_norms"] = viz.plot_filter_norms(items)
     return figs
 
@@ -390,7 +438,8 @@ def _activation_stats(activation) -> dict:
 
 def compute_feature_stats(model, selected_df, eval_tf, device) -> pd.DataFrame:
     """Average activation statistics per feature layer over the selected images."""
-    modules = [spec["module"] for spec in FEATURE_LAYERS]
+    specs = resolve_feature_layers(model)
+    modules = [spec["module"] for spec in specs]
     per_layer = {m: [] for m in modules}
     for _, row in selected_df.iterrows():
         tensor, _ = _load_for_model(row["path"], eval_tf, device)
@@ -399,7 +448,7 @@ def compute_feature_stats(model, selected_df, eval_tf, device) -> pd.DataFrame:
             per_layer[module].append(_activation_stats(acts[module].cpu().numpy()))
 
     rows = []
-    for spec in FEATURE_LAYERS:
+    for spec in specs:
         stats = pd.DataFrame(per_layer[spec["module"]])
         row = {
             "stage": spec["stage"],
@@ -424,13 +473,17 @@ def build_feature_map_figures(model, selected_df, eval_tf, device) -> dict:
 
     chosen = selected_df.iloc[0]
     tensor, _ = _load_for_model(chosen["path"], eval_tf, device)
-    modules = [spec["module"] for spec in FEATURE_LAYERS]
+    specs = resolve_feature_layers(model)
+    modules = [spec["module"] for spec in specs]
     acts, _ = _extract_activations(model, tensor, modules)
-    example_layers = {"early": "features.2", "middle": "features.18",
-                      "late": "features.26"}
-    specs_by_module = {spec["module"]: spec for spec in FEATURE_LAYERS}
-    for stage, module in example_layers.items():
-        spec = specs_by_module[module]
+    by_key = {spec["key"]: spec for spec in specs}
+    example_layers = {
+        "early": by_key["early_block1_conv1"],
+        "middle": by_key["middle_block3_conv1"],
+        "late": by_key["late_block4_conv1"],
+    }
+    for stage, spec in example_layers.items():
+        module = spec["module"]
         activation = acts[module][0].cpu().numpy()
         fig_key = f"feature_maps_{stage}"
         figs[fig_key] = viz.plot_feature_maps(
@@ -444,7 +497,9 @@ def build_feature_map_figures(model, selected_df, eval_tf, device) -> dict:
     correct_rows = selected_df[selected_df["role"] == "correct"].head(2)
     wrong_rows = selected_df[selected_df["role"] == "misclassified"].head(2)
     comp_df = pd.concat([correct_rows, wrong_rows], ignore_index=True)
-    layer_order = ["features.2", "features.18", "features.26"]
+    layer_order = [by_key["early_block1_conv1"]["module"],
+                   by_key["middle_block3_conv1"]["module"],
+                   by_key["late_block4_conv1"]["module"]]
     layer_titles = [
         "Early\nblock 1 (112x112x32)",
         "Middle\nblock 3 (28x28x128)",
@@ -476,8 +531,8 @@ def compute_gradcam(model, image_tensor, target_class, device,
     Returns ``(cam, probs)`` where ``cam`` is a 2-D map in [0, 1] upsampled to
     the input size and ``probs`` is the full softmax vector.
     """
-    target_module = (config.PHASE4_GRADCAM_LAYER if target_module is None
-                     else target_module)
+    if target_module is None:
+        target_module = resolve_gradcam_layer(model)
     module = model.get_submodule(target_module)
     captured = {}
 
@@ -803,9 +858,9 @@ def _format_summary_text(meta, run_info, gradcam_summary, occlusion_summary,
         f"Trainable parameters   : {meta['trainable_params']:,}",
         f"Device                 : {meta['device']}",
         f"Interpretation images  : {counts_line}",
-        f"Filter layers          : {', '.join(s['key'] for s in FILTER_LAYERS)}",
-        f"Feature layers         : {', '.join(s['module'] for s in FEATURE_LAYERS)}",
-        f"Grad-CAM target layer  : {config.PHASE4_GRADCAM_LAYER} "
+        f"Filter layers          : {', '.join(s['key'] for s in run_info['filter_layers'])}",
+        f"Feature layers         : {', '.join(s['module'] for s in run_info['feature_layers'])}",
+        f"Grad-CAM target layer  : {run_info['gradcam_layer']} "
         "(last conv + ReLU, 14x14x256)",
         "Grad-CAM central mass (central 60% box, chance = 0.36): "
         f"correct {fmt(gradcam_summary, 'correct', 'cam_central_mass_60')} | "
@@ -866,17 +921,23 @@ def run_phase4(phase3_dir=None, device=None, seed=None, save_outputs=True,
     selected = select_test_images(meta["phase3_dir"], max_correct, max_wrong, seed)
     eval_tf = _eval_transform()
 
+    # Resolve the concrete conv/ReLU module names for this model variant (the
+    # dropout setting shifts the features indices) and reuse them throughout.
+    res_filter = resolve_filter_layers(model)
+    res_feature = resolve_feature_layers(model)
+    gradcam_layer = resolve_gradcam_layer(model)
+
     # ---- 1) convolution filters -----------------------------------------
     filter_stats, filter_norms = compute_filter_stats(model)
     figures = build_filter_figures(model, filter_stats, filter_norms)
-    log(f"  filters: {len(FILTER_LAYERS)} conv layers, "
+    log(f"  filters: {len(res_filter)} conv layers, "
         f"{int(filter_stats['n_filters'].sum())} filters total")
 
     # ---- 2) feature maps -------------------------------------------------
     feature_stats = compute_feature_stats(model, selected, eval_tf, dev)
     figures.update(build_feature_map_figures(model, selected, eval_tf, dev))
     log("  feature-map statistics computed for "
-        f"{len(selected)} images x {len(FEATURE_LAYERS)} layers")
+        f"{len(selected)} images x {len(res_feature)} layers")
 
     # ---- 3) Grad-CAM -----------------------------------------------------
     gradcam_metrics, gradcam_summary, gradcam_samples, cam_maps = analyse_gradcam(
@@ -944,9 +1005,9 @@ def run_phase4(phase3_dir=None, device=None, seed=None, save_outputs=True,
             "occlusion_correct": occ_correct,
             "occlusion_misclassified": occ_wrong,
         },
-        "filter_layers": FILTER_LAYERS,
-        "feature_layers": FEATURE_LAYERS,
-        "gradcam_layer": config.PHASE4_GRADCAM_LAYER,
+        "filter_layers": res_filter,
+        "feature_layers": res_feature,
+        "gradcam_layer": gradcam_layer,
         "gradcam_target": "predicted class",
         "occlusion_patch": int(config.PHASE4_OCCLUSION_PATCH),
         "occlusion_stride": int(config.PHASE4_OCCLUSION_STRIDE),

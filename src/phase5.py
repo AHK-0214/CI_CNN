@@ -440,13 +440,20 @@ def build_classifier_head(num_classes, in_features=256, dropout=None):
 def build_transfer_model(source_model, head, num_classes, dropout=None, device=None):
     """
     Full transfer model: the source backbone (frozen) + the trained 11-class head.
+
+    The backbone is rebuilt with the **source** dropout setting so its
+    ``features`` state dict matches exactly -- the head's own dropout is a
+    separate concern, and the saved best model may have no dropout layers at
+    all (e.g. ``E2_no_dropout``), which shifts the ``features`` module indices.
+    The trained head (with its own dropout) is attached directly.
     """
-    dropout = config.PHASE5_HEAD_DROPOUT if dropout is None else float(dropout)
-    model = ImprovedCNN(num_classes=int(num_classes), dropout=dropout)
+    source_dropout = float(getattr(source_model, "dropout", 0.0))
+    model = ImprovedCNN(num_classes=int(num_classes), dropout=source_dropout)
     model.features.load_state_dict(source_model.features.state_dict())
     for param in model.features.parameters():
         param.requires_grad = False
-    model.classifier.load_state_dict(head.state_dict())
+    model.classifier = head
+    model.num_classes = int(num_classes)
     dev = get_device(device)
     model.to(dev)
     model.eval()
