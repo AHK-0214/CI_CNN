@@ -8,7 +8,11 @@ What this phase does (matching the assignment):
   **1,000,000** trainable parameters (``BaselineCNN`` in :mod:`src.model`).
 * Trained only on the Public Figures *train* split; evaluated on the
   *validation* split after every epoch.  Train/validation loss and accuracy
-  are recorded per epoch and plotted.
+  are recorded per epoch and plotted.  To keep the comparison with Phase 3
+  fair, the baseline uses the **same training policy as Phase 3**: up to
+  ``config.PHASE2_MAX_EPOCHS = 100`` epochs with early stopping on
+  ``val_acc`` (``min_delta = 0.003``, ``patience = 8``, restore the best
+  validation checkpoint).
 * **No** overfitting-prevention techniques are used: no data augmentation, no
   dropout, no weight decay, no BatchNorm.  This is the deliberate baseline that
   Phase 3 will compare improved models against.
@@ -35,6 +39,7 @@ Outputs are written to ``outputs/phase2/``::
     roc_curves.png                 macro/micro/per-class one-vs-rest ROC curves
     sample_predictions.png         test images with true & predicted labels
     misclassified.png              most confident misclassifications
+    misclassified_reference.png    misclassified image beside the predicted person
     test_predictions.csv           per-sample test predictions & confidences
     run_info.json                  all settings, parameter count, timings
 
@@ -72,12 +77,16 @@ from .engine import (  # noqa: F401
 # ---------------------------------------------------------------------------
 def run_phase2(epochs=None, lr=None, batch_size=None, optimizer_name=None,
                device=None, resume=True, save_outputs=True, seed=None,
-               num_workers=None):
+               num_workers=None, early_stopping=None):
     """
     Train the baseline CNN on Public Figures and evaluate it on the test set.
 
-    Parameters default to the values in :mod:`src.config`.  With
-    ``resume=True`` (default) an existing ``outputs/phase2/last_checkpoint.pt``
+    Parameters default to the values in :mod:`src.config`.  *epochs* is the
+    maximum number of epochs (default ``config.PHASE2_MAX_EPOCHS = 100``) and
+    *early_stopping* defaults to the same policy as Phase 3
+    (``config.PHASE2_EARLY_STOPPING``: monitor ``val_acc``, ``min_delta = 0.003``,
+    ``patience = 8``); pass ``early_stopping=False`` to disable it.
+    With ``resume=True`` (default) an existing ``outputs/phase2/last_checkpoint.pt``
     is resumed when the hyperparameters match (useful when a Colab runtime
     disconnects); pass ``resume=False`` to train from scratch.
 
@@ -93,6 +102,8 @@ def run_phase2(epochs=None, lr=None, batch_size=None, optimizer_name=None,
     seed = config.SEED if seed is None else int(seed)
     num_workers = config.NUM_WORKERS if num_workers is None else int(num_workers)
     weight_decay = float(config.PHASE2_WEIGHT_DECAY)
+    if early_stopping is None:
+        early_stopping = dict(config.PHASE2_EARLY_STOPPING)
 
     if not Path(config.PUBLIC_FIGURES_DIR).is_dir():
         raise FileNotFoundError(
@@ -142,7 +153,8 @@ def run_phase2(epochs=None, lr=None, batch_size=None, optimizer_name=None,
     fit = fit_model(
         model, train_loader, val_loader, criterion, optimizer, dev, epochs,
         run_meta=run_meta, resume_keys=resume_keys, resume=resume,
-        save_dir=out_dir if save_outputs else None)
+        save_dir=out_dir if save_outputs else None,
+        early_stopping=early_stopping)
     history = fit["history"]
     best_epoch = fit["best_epoch"]
     best_val_loss = fit["best_val_loss"]
@@ -153,7 +165,8 @@ def run_phase2(epochs=None, lr=None, batch_size=None, optimizer_name=None,
         model, test_loader, criterion, dev, class_names,
         paths=split["X_test"], seed=seed,
         title_prefix="Baseline CNN", test_title="Public Figures test",
-        out_dir=out_dir if save_outputs else None)
+        out_dir=out_dir if save_outputs else None,
+        reference_root=config.PUBLIC_FIGURES_DIR, reference_split="test")
     test_loss = eval_out["test_loss"]
     test_acc = eval_out["test_acc"]
 
@@ -168,10 +181,15 @@ def run_phase2(epochs=None, lr=None, batch_size=None, optimizer_name=None,
     epochs_completed = int(history["epoch"].max()) if len(history) else 0
 
     run_info = dict(run_meta)
+    early_stop = fit.get("early_stopping")
     run_info.update({
         "epochs_requested": int(epochs),
+        "max_epochs": int(fit.get("max_epochs", epochs)),
         "epochs_completed": epochs_completed,
         "epochs_this_run": int(fit["epochs_this_run"]),
+        "early_stopping": early_stop,
+        "stopped_early": bool(fit.get("stopped_early", False)),
+        "stopped_epoch": fit.get("stopped_epoch"),
         "best_epoch": int(best_epoch),
         "best_val_loss": float(best_val_loss),
         "best_val_acc": float(best_val_acc),
@@ -195,6 +213,13 @@ def run_phase2(epochs=None, lr=None, batch_size=None, optimizer_name=None,
         f"Optimizer / lr         : {optimizer_name} / {lr:g}",
         f"Batch size             : {batch_size}",
         f"Epochs completed       : {epochs_completed} (requested {epochs})",
+        "Training policy        : max "
+        + f"{epochs} epochs"
+        + (f", early stopping on {early_stop.get('monitor')} "
+           f"(min_delta={early_stop.get('min_delta')}, "
+           f"patience={early_stop.get('patience')})" if early_stop else "")
+        + (f" - stopped at epoch {fit.get('stopped_epoch')}"
+           if fit.get("stopped_early") else ""),
         f"Best epoch             : {best_epoch} | val loss {best_val_loss:.4f} | "
         f"val acc {best_val_acc * 100:.2f}%",
         f"Test loss              : {test_loss:.4f}",
@@ -238,7 +263,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Phase 2 - Baseline CNN: train & evaluate on Public Figures")
     parser.add_argument("--epochs", type=int, default=None,
-                        help="total number of epochs (default: config.PHASE2_EPOCHS)")
+                        help="maximum number of epochs (default: config.PHASE2_EPOCHS; "
+                             "early stopping usually ends earlier)")
+    parser.add_argument("--no-early-stopping", action="store_true",
+                        help="disable early stopping and train for all --epochs")
     parser.add_argument("--lr", type=float, default=None, help="learning rate")
     parser.add_argument("--batch-size", type=int, default=None, help="mini-batch size")
     parser.add_argument("--optimizer", type=str, default=None,
@@ -254,7 +282,8 @@ def main(argv=None):
     res = run_phase2(
         epochs=args.epochs, lr=args.lr, batch_size=args.batch_size,
         optimizer_name=args.optimizer, device=args.device,
-        resume=not args.no_resume, save_outputs=not args.no_save)
+        resume=not args.no_resume, save_outputs=not args.no_save,
+        early_stopping=False if args.no_early_stopping else None)
 
     print()
     print(res["summary_text"])

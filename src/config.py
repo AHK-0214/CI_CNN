@@ -30,7 +30,11 @@ NUM_WORKERS = 0            # 0 is the safest value on Windows and on Colab
 # ---- Phase 2: baseline CNN (from scratch, < 1M trainable parameters) ------
 PHASE2_NUM_CLASSES  = 50           # Public Figures identities
 PHASE2_MAX_PARAMS   = 1_000_000    # hard assignment limit for trainable parameters
-PHASE2_EPOCHS       = 15
+# Phase 2 uses the same max-epoch budget and early-stopping policy as Phase 3
+# (see PHASE2_EARLY_STOPPING below, defined once the Phase 3 policy exists) so
+# the baseline vs improved comparison is trained under an identical rule.
+PHASE2_MAX_EPOCHS   = 100          # same maximum as PHASE3_MAX_EPOCHS
+PHASE2_EPOCHS       = PHASE2_MAX_EPOCHS  # backwards-compatible name (max epochs)
 PHASE2_BATCH_SIZE   = BATCH_SIZE
 PHASE2_OPTIMIZER    = "adam"       # "adam" or "sgd" (with momentum 0.9)
 PHASE2_LR           = 1e-3
@@ -102,6 +106,10 @@ PHASE3_EARLY_STOPPING = {
     "min_delta": 0.003,
     "patience": 8,
 }
+
+# The Phase 2 baseline uses the *same* early-stopping policy and max-epoch
+# budget as Phase 3 so the baseline vs improved comparison is fair.
+PHASE2_EARLY_STOPPING = dict(PHASE3_EARLY_STOPPING)
 
 PHASE3_TUNING_OUTPUT_DIR = "outputs/phase3_extended"
 PHASE3_EXTENDED_OUTPUT_DIR = PHASE3_TUNING_OUTPUT_DIR

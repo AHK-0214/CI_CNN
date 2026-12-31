@@ -309,6 +309,63 @@ def plot_predictions(items, title="Sample predictions", n_cols=4, fontsize=9):
     return fig
 
 
+def plot_wrong_predictions_with_reference(
+        items, title="Misclassified samples - true person vs predicted person",
+        pairs_per_row=2, fontsize=9):
+    """
+    For each misclassified sample, show the true test image (left) next to an
+    example image of the *predicted* person (right).
+
+    ``items`` is a list of dicts with keys ``path``, ``true``, ``pred``,
+    ``confidence``, ``reference_path`` (optional) and ``reference_label``
+    (optional, defaults to ``pred``).  Every pair is one misclassification.
+    """
+    items = list(items)
+    n = len(items)
+    if n == 0:
+        fig, ax = plt.subplots(figsize=(6, 2))
+        ax.axis("off")
+        ax.set_title(title or "No misclassified samples")
+        return fig
+
+    pairs_per_row = max(1, int(pairs_per_row))
+    pairs_per_row = min(pairs_per_row, n)
+    n_cols = pairs_per_row * 2
+    n_rows = int(np.ceil(n / pairs_per_row))
+    fig, axes = plt.subplots(n_rows, n_cols,
+                             figsize=(n_cols * 2.3, n_rows * 2.9), squeeze=False)
+    for ax in axes.ravel():
+        ax.axis("off")
+
+    for k, item in enumerate(items):
+        r, pair_col = divmod(k, pairs_per_row)
+        c0 = pair_col * 2
+        left = axes[r, c0]
+        right = axes[r, c0 + 1]
+
+        left.imshow(Image.open(item["path"]).convert("RGB"))
+        left.axis("off")
+        left.set_title(
+            f"True: {item['true']}\nPred: {item['pred']} ({item['confidence']:.2f})",
+            fontsize=fontsize, color="#cf222e", loc="center", pad=4)
+
+        ref_path = item.get("reference_path")
+        ref_label = item.get("reference_label", item["pred"])
+        if ref_path and Path(ref_path).exists():
+            right.imshow(Image.open(ref_path).convert("RGB"))
+        else:
+            right.text(0.5, 0.5, "no reference image", ha="center", va="center",
+                       fontsize=fontsize, color="#57606a")
+        right.axis("off")
+        right.set_title(
+            f"Predicted person example:\n{ref_label}",
+            fontsize=fontsize, color="#cf222e", loc="center", pad=4)
+
+    fig.suptitle(title, fontsize=12)
+    fig.tight_layout()
+    return fig
+
+
 # ---------------------------------------------------------------------------
 # Phase 4 plots: filters, feature maps, Grad-CAM, occlusion sensitivity
 # ---------------------------------------------------------------------------

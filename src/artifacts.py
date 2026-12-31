@@ -160,6 +160,98 @@ def _load_split_csv(out: Path, prefix: str) -> dict:
     }
 
 
+def make_wrong_reference_figure(predictions, dataset_root=None, split=None,
+                                max_samples=8, pairs_per_row=2, title=None):
+    """
+    Build a figure showing, for each misclassified sample, the true test image
+    next to an example image of the *predicted* person.
+
+    ``predictions`` is a DataFrame or a path to a ``test_predictions.csv`` with
+    columns ``path, true_label, predicted_label, confidence``.  ``dataset_root``
+    is the folder holding the class sub-folders and ``split`` (e.g. ``"test"``)
+    the preferred sub-folder for the reference image (``None`` for the flat
+    Celebrity Faces layout).  Works on saved snapshots without retraining.
+    """
+    from . import data, viz
+
+    df = (predictions if isinstance(predictions, pd.DataFrame)
+          else pd.read_csv(predictions))
+    default_title = ("Misclassified samples - true person (left) vs "
+                     "predicted person example (right)")
+    if not len(df):
+        return viz.plot_wrong_predictions_with_reference(
+            [], title=title or default_title, pairs_per_row=pairs_per_row)
+
+    wrong = df[df["true_label"].astype(str)
+               != df["predicted_label"].astype(str)].copy()
+    wrong = wrong[wrong["path"].astype(str).map(lambda p: Path(p).exists())]
+    if "confidence" in wrong.columns:
+        wrong = wrong.sort_values("confidence", ascending=False)
+    wrong = wrong.head(int(max_samples))
+
+    items = []
+    for _, row in wrong.iterrows():
+        pred_cls = str(row["predicted_label"])
+        ref = data.class_reference_image(pred_cls, root=dataset_root, split=split)
+        items.append({
+            "path": str(row["path"]),
+            "true": str(row["true_label"]),
+            "pred": pred_cls,
+            "confidence": float(row.get("confidence", 0.0)),
+            "correct": False,
+            "reference_path": ref,
+            "reference_label": pred_cls,
+        })
+    return viz.plot_wrong_predictions_with_reference(
+        items, title=title or default_title, pairs_per_row=pairs_per_row)
+
+
+def _add_misclassified_reference(figures: dict, name: str, out: Path,
+                                 predictions_path: Path, dataset_root,
+                                 split, title: str | None = None) -> None:
+    """Load ``misclassified_reference.png`` or rebuild it from the saved CSV."""
+    img_path = out / "misclassified_reference.png"
+    if img_path.exists():
+        figures[name] = _load_image(img_path)
+        return
+    if not predictions_path.exists():
+        return
+    try:
+        df = pd.read_csv(predictions_path)
+        if "true_label" not in df.columns or "predicted_label" not in df.columns:
+            return
+        if not (df["true_label"].astype(str)
+                != df["predicted_label"].astype(str)).any():
+            return
+        fig = make_wrong_reference_figure(
+            df, dataset_root=dataset_root, split=split,
+            max_samples=8, title=title)
+        # Only keep the figure when at least one test image could be loaded.
+        if fig.axes and len(fig.axes) > 1:
+            figures[name] = fig
+        else:
+            fig.clear()
+    except Exception:
+        return
+
+
+def phase2_policy_is_current(info: dict) -> bool:
+    """True when a saved Phase 2 run used the current max-epoch/early-stop policy."""
+    info = info or {}
+    want = config.PHASE2_EARLY_STOPPING or {}
+    es = info.get("early_stopping") or {}
+    try:
+        requested = int(info.get("epochs_requested", 0))
+    except (TypeError, ValueError):
+        requested = 0
+    if requested < int(config.PHASE2_MAX_EPOCHS):
+        return False
+    for key in ("monitor", "min_delta", "patience"):
+        if key in want and es.get(key) != want[key]:
+            return False
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Phase loaders
 # ---------------------------------------------------------------------------
@@ -195,6 +287,17 @@ def load_phase1_outputs(out_dir=None) -> dict:
     }
 
 
+def _phase2_policy_line(info: dict) -> str:
+    es = info.get("early_stopping") or {}
+    line = f"Training policy        : max {info.get('epochs_requested', '?')} epochs"
+    if es:
+        line += (f", early stopping on {es.get('monitor')} "
+                 f"(min_delta={es.get('min_delta')}, patience={es.get('patience')})")
+        if info.get("stopped_early"):
+            line += f", stopped at epoch {info.get('stopped_epoch')}"
+    return line
+
+
 def load_phase2_outputs(out_dir=None) -> dict:
     """Load saved Phase 2 (baseline CNN) results without retraining."""
     out = _require_dir(out_dir, config.PHASE2_OUTPUT_DIR, "Phase 2")
@@ -213,6 +316,11 @@ def load_phase2_outputs(out_dir=None) -> dict:
     misclassified = out / "misclassified.png"
     if misclassified.exists():
         figures["misclassified"] = _load_image(misclassified)
+    _add_misclassified_reference(
+        figures, "misclassified_reference", out, out / "test_predictions.csv",
+        config.PUBLIC_FIGURES_DIR, "test",
+        title="Phase 2 baseline - misclassified samples: true person (left) "
+              "vs predicted person example (right)")
 
     summary_text = "\n".join([
         "Phase 2 - Baseline CNN summary (loaded from saved snapshot)",
@@ -225,6 +333,7 @@ def load_phase2_outputs(out_dir=None) -> dict:
         f"val acc {info.get('best_val_acc', float('nan')) * 100:.2f}%",
         f"Test loss              : {info.get('test_loss', float('nan')):.4f}",
         f"Test accuracy          : {info.get('test_acc', float('nan')) * 100:.2f}%",
+        _phase2_policy_line(info),
         f"Outputs                : {out}",
     ])
     return {
@@ -297,6 +406,11 @@ def load_phase3_outputs(out_dir=None) -> dict:
     misclassified = out / "misclassified.png"
     if misclassified.exists():
         figures["misclassified"] = _load_image(misclassified)
+    _add_misclassified_reference(
+        figures, "misclassified_reference", out, out / "test_predictions.csv",
+        config.PUBLIC_FIGURES_DIR, "test",
+        title="Phase 3 best model - misclassified samples: true person (left) "
+              "vs predicted person example (right)")
 
     run_label = str(info.get("run_label", "Phase 3"))
     if "extended" in run_label.lower():
@@ -504,12 +618,24 @@ def load_phase5_outputs(out_dir=None) -> dict:
         ("original_confusion_matrix", orig_dir / "confusion_matrix.png"),
         ("original_roc_curves", orig_dir / "roc_curves.png"),
         ("original_sample_predictions", orig_dir / "sample_predictions.png"),
+        ("original_misclassified_reference", orig_dir / "misclassified_reference.png"),
         ("processed_confusion_matrix", proc_dir / "confusion_matrix.png"),
         ("processed_roc_curves", proc_dir / "roc_curves.png"),
         ("processed_sample_predictions", proc_dir / "sample_predictions.png"),
+        ("processed_misclassified_reference", proc_dir / "misclassified_reference.png"),
     ):
         if path.exists():
             figures[name] = _load_image(path)
+    _add_misclassified_reference(
+        figures, "original_misclassified_reference", orig_dir,
+        orig_dir / "test_predictions.csv", config.CELEBRITY_FACES_DIR, None,
+        title="Celebrity Faces original - misclassified samples: true person "
+              "(left) vs predicted person example (right)")
+    _add_misclassified_reference(
+        figures, "processed_misclassified_reference", proc_dir,
+        proc_dir / "test_predictions.csv", config.PHASE5_FACE_DIR, None,
+        title="Celebrity Faces MTCNN - misclassified samples: true person "
+              "(left) vs predicted person example (right)")
     if not figures:
         raise FileNotFoundError(f"Missing Phase 5 figures in {out}")
 

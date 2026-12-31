@@ -39,6 +39,32 @@ def list_images(folder) -> list[str]:
     )
 
 
+def class_reference_image(class_name, root=None, split=None):
+    """Return a deterministic example image path for *class_name*.
+
+    Works for both the ``<class>/<split>/`` layout (Public Figures) and the flat
+    ``<class>/`` layout (Celebrity Faces).  ``split`` (e.g. ``"test"``) is tried
+    first, then ``test`` / ``train`` and finally the class folder itself.  Returns
+    ``None`` when the class or an image cannot be found.
+    """
+    if root is None:
+        root = config.PUBLIC_FIGURES_DIR
+    cls_dir = Path(root) / str(class_name)
+    candidates = []
+    if split:
+        candidates.append(cls_dir / str(split))
+    candidates += [cls_dir / "test", cls_dir / "train", cls_dir]
+    seen = set()
+    for cand in candidates:
+        if cand in seen:
+            continue
+        seen.add(cand)
+        imgs = list_images(cand)
+        if imgs:
+            return imgs[0]
+    return None
+
+
 def index_per_person(root, split: str) -> list[tuple[str, str]]:
     """Layout ``root/<class>/<split>/*.jpg`` -> list of ``(path, class_name)``."""
     root = Path(root)

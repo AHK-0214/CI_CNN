@@ -682,12 +682,14 @@ def run_phase5(phase3_dir=None, device=None, seed=None, epochs=None,
         transfer_model, test_loader_orig, criterion, dev, class_names,
         paths=split_original["X_test"], seed=seed,
         title_prefix="Transfer CNN (original)", test_title="Celebrity Faces original test",
-        out_dir=(out_dir / "original") if save_outputs else None)
+        out_dir=(out_dir / "original") if save_outputs else None,
+        reference_root=config.CELEBRITY_FACES_DIR, reference_split=None)
     processed_eval, processed_figs = evaluate_model_on_test(
         transfer_model, test_loader_proc, criterion, dev, class_names,
         paths=split_processed["X_test"], seed=seed,
         title_prefix="Transfer CNN (MTCNN)", test_title="Celebrity Faces MTCNN test",
-        out_dir=(out_dir / "processed") if save_outputs else None)
+        out_dir=(out_dir / "processed") if save_outputs else None,
+        reference_root=config.PHASE5_FACE_DIR, reference_split=None)
     log(f"  original test acc {original_eval['test_acc'] * 100:.2f}% | "
         f"processed test acc {processed_eval['test_acc'] * 100:.2f}%")
 

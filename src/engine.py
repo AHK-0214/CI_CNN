@@ -16,7 +16,7 @@ import pandas as pd
 import torch
 import torch.nn as nn
 
-from . import config, viz
+from . import config, data, viz
 
 
 # ---------------------------------------------------------------------------
@@ -585,8 +585,33 @@ def _prediction_items(paths, y_true, y_pred, probs, class_names, indices):
     return items
 
 
+def _wrong_reference_items(paths, y_true, y_pred, probs, class_names,
+                           indices, reference_root=None, reference_split=None):
+    """Like :func:`_prediction_items` but also attaches a reference image of
+    the *predicted* person for misclassified samples."""
+    items = []
+    for idx in indices:
+        idx = int(idx)
+        pred_cls = class_names[int(y_pred[idx])]
+        ref = None
+        if reference_root is not None:
+            ref = data.class_reference_image(
+                pred_cls, root=reference_root, split=reference_split)
+        items.append({
+            "path": paths[idx],
+            "true": class_names[int(y_true[idx])],
+            "pred": pred_cls,
+            "confidence": float(probs[idx].max()),
+            "correct": False,
+            "reference_path": ref,
+            "reference_label": pred_cls,
+        })
+    return items
+
+
 def build_test_figures(eval_out, class_names, *, title_prefix="CNN",
-                       test_title="Public Figures test", seed=None):
+                       test_title="Public Figures test", seed=None,
+                       reference_root=None, reference_split=None):
     """Create the confusion-matrix, ROC and sample-prediction figures."""
     class_names = list(class_names)
     cm = eval_out["confusion_matrix"]
@@ -633,6 +658,15 @@ def build_test_figures(eval_out, class_names, *, title_prefix="CNN",
                 _prediction_items(paths, y_true, y_pred, probs, class_names,
                                   top_wrong),
                 title=f"{test_title} - most confident misclassifications")
+            if reference_root is not None:
+                top_wrong_ref = top_wrong[:8]
+                figures["misclassified_reference"] = (
+                    viz.plot_wrong_predictions_with_reference(
+                        _wrong_reference_items(
+                            paths, y_true, y_pred, probs, class_names,
+                            top_wrong_ref, reference_root, reference_split),
+                        title=(f"{test_title} - misclassified samples: true "
+                               "person (left) vs predicted person example (right)")))
 
     return figures
 
@@ -659,17 +693,24 @@ def save_test_artifacts(out_dir, eval_out, figures):
 
 def evaluate_model_on_test(model, test_loader, criterion, device, class_names, *,
                            paths=None, seed=None, title_prefix="CNN",
-                           test_title="Public Figures test", out_dir=None):
+                           test_title="Public Figures test", out_dir=None,
+                           reference_root=None, reference_split=None):
     """
     Evaluate *model* on the test loader, build the test figures and optionally
     save all standard test artifacts into *out_dir*.
+
+    When *reference_root* is given (the dataset folder with class sub-folders),
+    a ``misclassified_reference`` figure is also built/saved that pairs each
+    misclassified test image with an example photo of the predicted person.
 
     Returns ``(eval_out, figures)``.
     """
     eval_out = evaluate_test_set(model, test_loader, criterion, device,
                                  class_names, paths=paths)
-    figures = build_test_figures(eval_out, class_names, title_prefix=title_prefix,
-                                 test_title=test_title, seed=seed)
+    figures = build_test_figures(
+        eval_out, class_names, title_prefix=title_prefix,
+        test_title=test_title, seed=seed,
+        reference_root=reference_root, reference_split=reference_split)
     if out_dir is not None:
         save_test_artifacts(out_dir, eval_out, figures)
     return eval_out, figures

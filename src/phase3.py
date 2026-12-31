@@ -575,7 +575,8 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
             res["model"], test_loader, criterion, dev, class_names,
             paths=split["X_test"], seed=seed,
             title_prefix=exp_name, test_title="Public Figures test",
-            out_dir=exp_dir)
+            out_dir=exp_dir,
+            reference_root=config.PUBLIC_FIGURES_DIR, reference_split="test")
         for fig in exp_figures.values():
             plt.close(fig)
         row["test_loss"] = float(exp_eval["test_loss"])
@@ -628,7 +629,8 @@ def run_phase3(epochs=None, experiments=None, device=None, resume=True,
         model, test_loader, criterion, dev, class_names,
         paths=split["X_test"], seed=seed,
         title_prefix="Improved CNN", test_title="Public Figures test",
-        out_dir=out_dir if save_outputs else None)
+        out_dir=out_dir if save_outputs else None,
+        reference_root=config.PUBLIC_FIGURES_DIR, reference_split="test")
     test_loss = eval_out["test_loss"]
     test_acc = eval_out["test_acc"]
 

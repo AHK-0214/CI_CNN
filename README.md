@@ -66,11 +66,17 @@ Phase 1 outputs (tables as `.csv`, figures as `.png`, split indices as `.csv`) a
 `outputs/phase1/`.
 
 Phase 2 outputs (training history & curves, best model checkpoint, test metrics, confusion
-matrix, ROC curves, sample predictions) are written to `outputs/phase2/`. The default run is
-15 epochs on Public Figures with Adam (`lr = 1e-3`, `batch_size = 32`); use a GPU runtime on
-Colab (CPU training is much slower). Re-running `python -m src.phase2` resumes from
-`outputs/phase2/last_checkpoint.pt` when the hyperparameters match; pass `--no-resume` to
-train from scratch.
+matrix, ROC curves, sample predictions, `misclassified.png` and `misclassified_reference.png` —
+each misclassified test image next to an example of the predicted person) are written to
+`outputs/phase2/`. The default run is on Public Figures with Adam (`lr = 1e-3`,
+`batch_size = 32`) and uses the **same training policy as Phase 3**: at most
+`config.PHASE2_MAX_EPOCHS = 100` epochs with early stopping on `val_acc`
+(`min_delta = 0.003`, `patience = 8`, restore the best validation checkpoint), so the baseline
+vs improved comparison is fair. Use a GPU runtime on Colab (CPU training is much slower).
+Re-running `python -m src.phase2` resumes from `outputs/phase2/last_checkpoint.pt` when the
+hyperparameters match (an older 15-epoch checkpoint continues from epoch 15 under the same
+max-100 early-stopping policy); pass `--no-resume` to train from scratch and
+`--no-early-stopping` to train all epochs without early stopping.
 
 Phase 3 trains the six tuning configurations in `config.PHASE3_TUNING_EXPERIMENTS` with a
 **unified early-stopping policy** applied to all six (E1–E6, including `E2_no_dropout`): every
@@ -140,7 +146,10 @@ missing) and loads the Phase 1–5 tables, metrics, histories and figures from d
 the results.  Phase 4 reads the saved `outputs/phase4/` snapshot and Phase 5 reads the saved
 `outputs/phase5/` snapshot in this mode.  If a phase's saved outputs are missing from the
 snapshot, that phase's cell runs it automatically instead of failing (Phase 2/3 train, Phase 4
-interprets the restored Phase 3 model, Phase 5 trains the new head and runs MTCNN).  The final Phase 3
+interprets the restored Phase 3 model, Phase 5 trains the new head and runs MTCNN).  A saved
+Phase 2 snapshot trained under the older 15-epoch / no-early-stopping policy is detected as
+stale (`run_info.json`) and retrained automatically under the same max-100 epoch +
+early-stopping policy as Phase 3.  The final Phase 3
 snapshot is read from `MyDrive/Colab Notebooks/CI_CNN/outputs/phase3_extended/` (with local
 `outputs/phase3_extended/` / `outputs/phase3/` fallbacks).  The final snapshot contains all six
 tuning experiments (E1–E6, including `E2_no_dropout`; older five-experiment snapshots are
@@ -159,7 +168,12 @@ max-100 early-stopping policy as the other experiments.
   (12,800 weights + 50 biases). Per-layer table is saved to `outputs/phase2/architecture.txt`.
 * Deliberately **no** data augmentation, dropout, weight decay or BatchNorm, so later phases
   have a clean baseline to improve against.
+* Trained under the **same max-100-epoch + early-stopping policy as Phase 3** (monitor
+  `val_acc`, `min_delta = 0.003`, `patience = 8`, restore best checkpoint) for a fair comparison.
 * Best checkpoint = highest validation accuracy (ties broken by lower validation loss).
+* For every misclassified sample, `misclassified_reference.png` (loaded or regenerated from
+  `test_predictions.csv` even in snapshot mode) shows the true test image beside an example of
+  the predicted person.
 
 ## Phase 3 at a glance
 

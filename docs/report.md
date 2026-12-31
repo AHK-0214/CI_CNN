@@ -240,6 +240,14 @@ model.
 
 # Phase 2 — CNN baseline: design & training (25 points)
 
+> **Policy update (fair comparison).** Phase 2 now uses the **same training policy as Phase 3**:
+> up to **100 epochs** (`config.PHASE2_MAX_EPOCHS = 100`) with early stopping on `val_acc`
+> (`min_delta = 0.003`, `patience = 8`, restore the best validation checkpoint). The saved
+> numeric snapshot in this Phase 2 section below comes from the earlier 15-epoch run; the
+> notebook detects that legacy snapshot from `run_info.json` and retrains Phase 2 on the GPU
+> runtime, refreshing all Phase 2 tables/figures and its row in the Phase 2 vs Phase 3
+> comparison table.
+
 The Phase 2 model is a small convolutional neural network designed **from scratch** — all weights
 are randomly initialised, **no pretrained weights** are used — and trained on the `Public Figures`
 training split (50 identities). It deliberately contains **no overfitting-prevention methods** (no
@@ -334,12 +342,12 @@ to `outputs/phase2/architecture.txt`.
 | Optimizer | Adam (`lr = 1e-3`, PyTorch default β₁ = 0.9, β₂ = 0.999, ε = 1e-8) |
 | Weight decay | 0.0 (no regularisation) |
 | Batch size | 32 (438 train batches / 110 validation batches per epoch) |
-| Epochs | 15 |
+| Epochs | maximum 100 (`config.PHASE2_MAX_EPOCHS = 100`), early stopping usually ends earlier |
 | Random seed | 429 (`random`, NumPy, PyTorch, CUDA) |
 | Device | CUDA when available (Colab T4 GPU), otherwise CPU (`device="auto"`) |
 | Data augmentation | none (identical train/eval transforms) |
 | Dropout / BatchNorm | none |
-| LR schedule / early stopping | none |
+| LR schedule / early stopping | no LR schedule; early stopping on `val_acc` (`min_delta = 0.003`, `patience = 8`, restore best checkpoint) — same policy as Phase 3 |
 | Model selection | after every epoch on the validation split; best checkpoint = highest validation accuracy, ties broken by lower validation loss; best checkpoint restored before test evaluation |
 | Checkpoints | `best_model.pt` (best validation epoch) and `last_checkpoint.pt` (latest epoch, supports resuming a disconnected Colab runtime when settings match) |
 
@@ -352,8 +360,9 @@ on the test set.
 
 ![Baseline CNN — training and validation loss/accuracy curves](../outputs/phase2/training_curves.png)
 
-The training history (15 epochs, saved in `outputs/phase2/training_history.csv`) is summarised in
-the table below.
+The saved training history (15 epochs, from the earlier fixed-budget run, in
+`outputs/phase2/training_history.csv`) is summarised in the table below; it is refreshed when
+Phase 2 is retrained under the unified max-100 early-stopping policy.
 
 | Quantity | Value |
 |---|---|
@@ -473,6 +482,11 @@ The 12 most confident misclassifications are also shown separately in
 `outputs/phase2/misclassified.png`:
 
 ![Baseline CNN — most confident misclassifications](../outputs/phase2/misclassified.png)
+
+The figure `outputs/phase2/misclassified_reference.png` pairs each of the 8 most confident
+misclassified test images with an example image of the person the model predicted
+(`Predicted person example: <name>`), making each confusion visually clear.  The notebook
+rebuilds this figure from the saved `test_predictions.csv` even when `RERUN_TRAINING = False`.
 
 All 4,000 per-sample predictions (image path, true label, predicted label, confidence, correct
 flag) are saved in `outputs/phase2/test_predictions.csv`.
@@ -625,10 +639,14 @@ validation loss**, and that checkpoint is restored before evaluating on test.
 
 **Early stopping (standard criterion).** Following Prechelt (1998), *Early Stopping — But When?*
 (and the standard Keras `EarlyStopping` / PyTorch Lightning `EarlyStopping` semantics), the
-project code applies one unified policy to **all six experiments, including `E2_no_dropout`**:
-maximum **100 epochs** (`config.PHASE3_MAX_EPOCHS = 100`), monitor **`val_acc`**, stop when
+project code applies one unified policy to **Phase 2 and all six Phase 3 experiments, including
+`E2_no_dropout`**:
+maximum **100 epochs** (`config.PHASE3_MAX_EPOCHS = 100` for Phase 3 and
+`config.PHASE2_MAX_EPOCHS = 100` for Phase 2), monitor **`val_acc`**, stop when
 `val_acc` has not improved by at least **`min_delta = 0.003`** (0.3 percentage points) for
-**`patience = 8`** consecutive epochs, and restore the best validation checkpoint. The thresholds
+**`patience = 8`** consecutive epochs, and restore the best validation checkpoint. Phase 2 uses
+the exact same dictionary (`config.PHASE2_EARLY_STOPPING = dict(config.PHASE3_EARLY_STOPPING)`),
+so the baseline vs improved comparison is trained under identical rules. The thresholds
 are deliberately calibrated to be softer than a strict criterion so runs stop **before 100 epochs
 and near the saved epoch counts**: replaying the saved validation-accuracy curves with this rule
 would stop at approximately **E1 75 / E2 21 / E3 87 / E4 86 / E5 65 / E6 58** epochs (E6 would
@@ -643,7 +661,10 @@ not triggered under those earlier budgets; E2 was the earlier 15-epoch pilot). T
 max-100 early-stopping policy above is the current code policy and is used when training/resuming
 (`RERUN_TRAINING = True` in the notebook); the default notebook mode (`RERUN_TRAINING = False`)
 loads the saved snapshot without retraining. No weights or test artifacts were retrained when the
-softer early-stopping thresholds were calibrated.
+softer early-stopping thresholds were calibrated. Phase 2 uses the same policy
+(`PHASE2_MAX_EPOCHS = 100`, `PHASE2_EARLY_STOPPING = PHASE3_EARLY_STOPPING`); a legacy 15-epoch
+Phase 2 snapshot is detected by `artifacts.phase2_policy_is_current` and retrained/resumed under
+the unified policy by the notebook (an old 15-epoch checkpoint continues from epoch 15).
 
 ## Question B — Training and validation results
 
@@ -873,7 +894,10 @@ The most confident misclassifications separately (`outputs/phase3/misclassified.
 ![Phase 3 final model — most confident misclassifications](../outputs/phase3/misclassified.png)
 
 All 4,000 per-sample predictions (path, true label, predicted label, confidence, correct flag) are
-saved in `outputs/phase3/test_predictions.csv`.
+saved in `outputs/phase3/test_predictions.csv`.  For the misclassified samples,
+`outputs/phase3/misclassified_reference.png` shows each true test image (left) next to an example
+image of the **predicted person** (right), and the notebook displays it in the sample-predictions
+cell (rebuilding it from `test_predictions.csv` if the snapshot predates this figure).
 
 ### Analysis — evaluation behaviour and most confused classes
 
@@ -1293,6 +1317,10 @@ structure is dominated by the largest class: most errors are sent to **Scarlett 
 
 ![Phase 5 — original test set, sample predictions](../outputs/phase5/original/sample_predictions.png)
 
+For the misclassified original test images, `outputs/phase5/original/misclassified_reference.png`
+pairs each true test image with an example image of the predicted celebrity (the notebook
+rebuilds it from `test_predictions.csv` when loading a snapshot that lacks it).
+
 ## Question C — MTCNN face detection and cropping
 
 MTCNN located a face in **1,199 of 1,200 images (99.92 %)**. The single miss is one **Tom Hanks**
@@ -1339,6 +1367,10 @@ construction.
 ![Phase 5 — MTCNN test set, one-vs-rest ROC curves](../outputs/phase5/processed/roc_curves.png)
 
 ![Phase 5 — MTCNN test set, sample predictions](../outputs/phase5/processed/sample_predictions.png)
+
+For the misclassified MTCNN-processed test images,
+`outputs/phase5/processed/misclassified_reference.png` pairs each true test image with an example
+image of the predicted celebrity (rebuilt from `test_predictions.csv` when needed).
 
 ## Question E — original vs processed comparison and discussion
 
@@ -1390,7 +1422,9 @@ construction.
   `outputs/phase2`, `outputs/phase3` / `outputs/phase3_extended`, `outputs/phase4`, `outputs/phase5`)
   and loads all results from disk via `src/artifacts.py` without training; any phase whose saved
   outputs are missing from the snapshot is run automatically (Phase 2/3 train, Phase 4 interprets
-  the restored Phase 3 model, Phase 5 trains the new head and runs MTCNN) instead of failing; with
+  the restored Phase 3 model, Phase 5 trains the new head and runs MTCNN) instead of failing; a
+  legacy Phase 2 snapshot trained under the older 15-epoch policy is detected and retrained
+  under the unified max-100 early-stopping policy; with
   `RERUN_TRAINING = True`
   it runs/resumes the training pipeline, and `RESUME_FROM_CHECKPOINTS = False` retrains from scratch.
   Phase 3 writes to `outputs/phase3/` (or `outputs/phase3_extended/` with `--extended` / on Drive),
@@ -1399,8 +1433,9 @@ construction.
   Phase 3 checkpoint, trains only a new 11-class classifier head and runs MTCNN face detection,
   writing to `outputs/phase5/`.
 * **Command line:** `python -m src.phase1`, `python -m src.phase2` (requires PyTorch, intended for
-  a GPU runtime; resumes from `outputs/phase2/last_checkpoint.pt` when settings match, `--no-resume`
-  starts from scratch), `python -m src.phase3` (six configurations with unified early stopping;
+  a GPU runtime; unified max-100-epoch + early-stopping policy identical to Phase 3; resumes
+  from `outputs/phase2/last_checkpoint.pt` when settings match, `--no-resume` starts from
+  scratch, `--no-early-stopping` disables early stopping), `python -m src.phase3` (six configurations with unified early stopping;
   `--epochs` overrides max epochs, `--no-early-stopping` disables early stopping, `--no-resume`
   retrains all experiments, `--extended` writes `outputs/phase3_extended`). Each Phase 3 experiment
   resumes from its own checkpoint when settings match; after every epoch a checkpoint is saved and
@@ -1425,15 +1460,15 @@ construction.
   sample-image grids. `outputs/phase2/` — `architecture.txt`, `training_history.csv`,
   `training_curves.png`, `metrics.csv`, `per_class_metrics.csv`, `top_confusions.csv`,
   `confusion_matrix.csv`, `confusion_matrix_normalized.csv`, `confusion_matrix.png`,
-  `roc_curves.png`, `sample_predictions.png`, `misclassified.png`, `test_predictions.csv`,
-  `run_info.json`, `best_model.pt`, `last_checkpoint.pt`. `outputs/phase3/` — `experiments/<name>/`
+  `roc_curves.png`, `sample_predictions.png`, `misclassified.png`, `misclassified_reference.png`,
+  `test_predictions.csv`, `run_info.json`, `best_model.pt`, `last_checkpoint.pt`. `outputs/phase3/` — `experiments/<name>/`
   (per-experiment checkpoints, histories, curves, architecture, metrics, confusion matrix, ROC,
   predictions and `experiment_info.json`), `experiments_summary.csv` and `.png`, `progress.md`,
   `best_experiment.json`, `best_model.pt`, `architecture.txt`, `training_history.csv`,
   `training_curves.png`, `metrics.csv`, `per_class_metrics.csv`, `top_confusions.csv`,
   `confusion_matrix.csv` (+ normalized), `confusion_matrix.png`, `roc_curves.png`,
-  `sample_predictions.png`, `misclassified.png`, `test_predictions.csv`, `comparison_with_phase2.csv`,
-  `run_info.json`. `outputs/phase4/` — `filter_stats.csv`, `filters_<stage>_<layer>.png` (five
+  `sample_predictions.png`, `misclassified.png`, `misclassified_reference.png`,
+  `test_predictions.csv`, `comparison_with_phase2.csv`, `run_info.json`. `outputs/phase4/` — `filter_stats.csv`, `filters_<stage>_<layer>.png` (five
   filter-grid figures), `filter_norms.png`, `feature_map_stats.csv`, `feature_maps_{early,middle,late}.png`,
   `feature_maps_comparison.png`, `selected_test_images.csv`, `gradcam_examples.png`, `gradcam_grid.png`,
   `gradcam_metrics.csv`, `gradcam_summary.csv`, `occlusion_examples.png`, `occlusion_metrics.csv`,
@@ -1443,7 +1478,8 @@ construction.
   `last_checkpoint.pt`), `transfer_model.pt`, `architecture.txt`, `original/` and `processed/`
   (each with `metrics.csv`, `per_class_metrics.csv`, `top_confusions.csv`, `confusion_matrix.csv`
   (+ normalized), `confusion_matrix.png`, `roc_curves.png`, `sample_predictions.png`,
-  `misclassified.png`, `test_predictions.csv`), `comparison_original_vs_processed.csv`,
+  `misclassified.png`, `misclassified_reference.png`, `test_predictions.csv`),
+  `comparison_original_vs_processed.csv`,
   `comparison.png`, `run_info.json`, `summary.txt`.
 * **Data:** `data/Public Figures` (50 classes, `<person>/{train,test}`) and `data/Celebrity Faces`
   (11 classes, used in Phase 5); the MTCNN-processed copy is written to
