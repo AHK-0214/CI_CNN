@@ -254,10 +254,18 @@ final comparison table has two rows (Phase 2 baseline and the final Phase 3 mode
   (99.92 %)** images; the largest of multiple faces is kept (113 multi-face images). On the
   MTCNN-cropped test set (identical split) the same model scores **42.22 %** accuracy
   (macro-F1 0.364, macro-AUC 0.861, top-5 86.11 %) — i.e. face cropping **helps clearly here**
-  (**+8.89 pp**, +16 test images) with this source model, since the `E2_no_dropout` backbone was
-  trained on full frames and cropping removes background clutter and centres/scales the face.
-* Discussion: applying face detection **before** Phase 1/2 (training the source on aligned face
-  crops) plus fine-tuning the last block instead of only a linear head is the natural next step.
+  (**+8.89 pp**, +16 test images) by centring and scale-normalising the face and trimming excess
+  border clutter.
+* **Follow-up margin sweep** (`outputs/phase5/margin_experiment/`): Public Figures images are
+  already much tighter than MTCNN's face box (mean box width ×1.32, height ×1.77, area ×2.40 of
+  the frame; 90.8 % of boxes cover the whole frame), while original Celebrity Faces faces occupy
+  only ~17 % of the frame area. Forcing Celebrity Faces to that tightness (margin −0.20…0.00)
+  **hurts** (test accuracy 42.22 % → 23.89–25.56 %), because cropping inside the MTCNN box cuts
+  off facial features; moderate context (+0.25–+0.40) is best (39–42 % test, 43.89 % validation
+  peak). So the source was **not** trained on full scenes with background/hair, and applying MTCNN
+  before Phase 1/2 would have been nearly a no-op on Public Figures.
+* Discussion: fine-tuning the last convolutional block on Celebrity Faces (and/or standardising
+  framing across both domains) is the natural next step rather than earlier MTCNN alone.
 
 ## Phases
 

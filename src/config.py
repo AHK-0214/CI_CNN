@@ -171,4 +171,11 @@ PHASE5_MTCNN_KEEP_ALL = True
 PHASE5_FACE_MARGIN = 0.25          # extra margin around the detected box
 PHASE5_FACE_DIR = "data/Celebrity Faces MTCNN"
 PHASE5_DETECTION_GRID = 8          # sample original/crop pairs in the figure
+# Follow-up experiment: how tight should the MTCNN crop be?  Negative margins
+# crop inside the detected face box (tighter, closer to the tightly cropped
+# Public Figures images); larger positives add background/hair context.
+PHASE5_MARGIN_SWEEP = (-0.20, -0.10, 0.0, 0.10, 0.20, 0.25, 0.30, 0.40, 0.60)
+PHASE5_MARGIN_DIR = "margin_experiment"
+PHASE5_FRAMING_SAMPLE_PER_CLASS = 2  # PF test images per class for box-coverage stats
+PHASE5_MARGIN_EXAMPLES = 4           # test images shown across margins in the figure
 

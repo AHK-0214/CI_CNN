@@ -38,6 +38,8 @@ Outputs are written to ``outputs/phase5/``::
     processed/                                         evaluation on the MTCNN-processed test set
         (same artifact set as original/)
     comparison_original_vs_processed.csv / comparison.png
+    margin_experiment/                                MTCNN crop-margin follow-up
+        framing_stats.csv / margin_sweep.csv / margin_sweep.png / margin_examples.png
     run_info.json / summary.txt
 
 Run as a script::
@@ -52,6 +54,7 @@ scratch and ``--force-detection`` to regenerate the face crops.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import shutil
 import time
@@ -63,12 +66,12 @@ import torch
 import torch.nn as nn
 import matplotlib.pyplot as plt
 from PIL import Image
-from torch.utils.data import DataLoader, TensorDataset
+from torch.utils.data import DataLoader, Dataset, TensorDataset
 
 from . import config, data, viz
 from .artifacts import find_phase3_output_dir
-from .engine import (evaluate_model_on_test, fit_model, get_device, make_optimizer,
-                     set_seed)
+from .engine import (compute_metrics, evaluate_model_on_test, fit_model, get_device,
+                     make_optimizer, predict_loader, set_seed)
 from .model import ImprovedCNN, count_parameters, model_summary_text
 
 
@@ -525,6 +528,342 @@ def train_classifier_head(source_model, split, device, *, epochs=None,
 
 
 # ---------------------------------------------------------------------------
+# Follow-up experiment: how tight should the MTCNN crop be?
+# ---------------------------------------------------------------------------
+class MarginCropDataset(Dataset):
+    """Celebrity Faces split cropped on the fly with a given MTCNN box margin."""
+
+    def __init__(self, paths, labels, idx_to_class, box_by_key, margin, transform):
+        self.paths = list(paths)
+        self.labels = list(labels)
+        self.idx_to_class = dict(idx_to_class)
+        self.box_by_key = dict(box_by_key)
+        self.margin = None if margin is None else float(margin)
+        self.transform = transform
+
+    def __len__(self):
+        return len(self.paths)
+
+    def __getitem__(self, index):
+        path = self.paths[index]
+        label = int(self.labels[index])
+        cls = self.idx_to_class[label]
+        with Image.open(path) as im:
+            image = im.convert("RGB")
+        entry = self.box_by_key.get((cls, Path(path).name))
+        if self.margin is not None and entry is not None and entry["detected"]:
+            image = _crop_with_margin(image, entry["box"], margin=self.margin)
+        else:
+            image = image.resize((config.IMG_SIZE, config.IMG_SIZE),
+                                 Image.Resampling.BILINEAR)
+        if self.transform is not None:
+            image = self.transform(image)
+        return image, label
+
+
+def _box_by_key(detection_df: pd.DataFrame) -> dict:
+    """Map ``(class, file name)`` to the cached detection box details."""
+    out = {}
+    for _, row in detection_df.iterrows():
+        box = None
+        if bool(row["detected"]):
+            box = (float(row["box_x1"]), float(row["box_y1"]),
+                   float(row["box_x2"]), float(row["box_y2"]))
+        out[(str(row["class"]), Path(str(row["source_path"])).name)] = {
+            "detected": bool(row["detected"]),
+            "box": box,
+        }
+    return out
+
+
+def _evaluate_margin(model, paths, labels, idx_to_class, box_by_key, margin,
+                     device, class_names, description):
+    """Evaluate *model* on a split cropped to *margin* (``None`` = no crop)."""
+    _, eval_tf = data.get_transforms(augment=False)
+    dataset = MarginCropDataset(paths, labels, idx_to_class, box_by_key, margin,
+                                eval_tf)
+    loader = DataLoader(dataset, batch_size=config.BATCH_SIZE, shuffle=False)
+    criterion = nn.CrossEntropyLoss()
+    out = predict_loader(model, loader, device, criterion=criterion)
+    y_true = out["y_true"]
+    probs = out["probs"]
+    y_pred = probs.argmax(axis=1).astype(int)
+    metrics_df, _, _, _, _ = compute_metrics(y_true, y_pred, probs, class_names)
+    metrics = _metrics_dict(metrics_df)
+    return {
+        "description": description,
+        "margin": margin,
+        "loss": float(out["loss"]),
+        "accuracy": float(np.mean(y_true == y_pred)),
+        "precision_macro": float(metrics["Precision (macro)"]),
+        "recall_macro": float(metrics["Recall (macro)"]),
+        "f1_macro": float(metrics["F1-score (macro)"]),
+        "auc_macro": float(metrics["AUC (macro, one-vs-rest)"]),
+        "top5_accuracy": float(metrics["Top-5 accuracy"]),
+    }
+
+
+def compute_framing_stats(detection_df: pd.DataFrame, mtcnn, seed=None,
+                          margins=None, log=print) -> pd.DataFrame:
+    """
+    Compare how tightly a face fills the frame in Public Figures (source
+    domain) and in the original Celebrity Faces images.
+
+    Box fractions are measured with MTCNN on a deterministic sample of Public
+    Figures test images (``PHASE5_FRAMING_SAMPLE_PER_CLASS`` per class) and
+    taken from the cached Celebrity Faces detections.  Values above 1 mean the
+    detected face box is larger than the image itself (the image is already a
+    crop tighter than MTCNN's face box).  The expected coverage after cropping
+    with margin ``m`` is ``1 / (1 + 2m)`` of the output frame for width and
+    height (ignoring clipping at the image border).
+    """
+    seed = config.SEED if seed is None else int(seed)
+    margins = config.PHASE5_MARGIN_SWEEP if margins is None else tuple(margins)
+
+    def _measured_row(name, boxes, widths, heights, total=None):
+        arr = np.asarray(boxes, dtype=float) if len(boxes) else np.zeros((0, 4))
+        w = np.asarray(widths, dtype=float)
+        h = np.asarray(heights, dtype=float)
+        area = w * h
+        covers = np.zeros(len(arr), dtype=bool)
+        for i, (box, ww, hh) in enumerate(zip(arr, w, h)):
+            covers[i] = (box[0] <= 0 and box[1] <= 0
+                         and box[2] >= ww and box[3] >= hh)
+        return {
+            "Dataset": name, "Kind": "measured MTCNN box",
+            "Images": int(total if total is not None else len(w)),
+            "Detected": int(len(w)),
+            "Box width frac mean": float(w.mean()) if len(w) else float("nan"),
+            "Box width frac median": float(np.median(w)) if len(w) else float("nan"),
+            "Box height frac mean": float(h.mean()) if len(h) else float("nan"),
+            "Box height frac median": float(np.median(h)) if len(h) else float("nan"),
+            "Box area frac mean": float(area.mean()) if len(area) else float("nan"),
+            "Box area frac median": float(np.median(area)) if len(area) else float("nan"),
+            "Fraction area > 1": float((area > 1).mean()) if len(area) else float("nan"),
+            "Fraction covers frame": float(covers.mean()) if len(covers) else float("nan"),
+        }
+
+    # --- Public Figures sample (source-domain framing) ---------------------
+    pf_split = data.split_public_figures(seed=seed)
+    rng = np.random.default_rng(seed)
+    by_class = {}
+    for path, label in zip(pf_split["X_test"], pf_split["y_test"]):
+        by_class.setdefault(int(label), []).append(path)
+    n_per_class = int(config.PHASE5_FRAMING_SAMPLE_PER_CLASS)
+    sample = []
+    for label in sorted(by_class):
+        paths = by_class[label]
+        pick = rng.choice(len(paths), size=min(n_per_class, len(paths)),
+                          replace=False)
+        sample.extend(paths[i] for i in pick)
+    log(f"  framing stats: running MTCNN on {len(sample)} Public Figures test images...")
+    pf_boxes, pf_widths, pf_heights = [], [], []
+    for path in sample:
+        with Image.open(path) as im:
+            image = im.convert("RGB")
+            width, height = image.size
+            boxes, probs = mtcnn.detect(image)
+            box, _ = _select_main_face(boxes, probs)
+        if box is None:
+            continue
+        pf_boxes.append(box)
+        pf_widths.append((box[2] - box[0]) / width)
+        pf_heights.append((box[3] - box[1]) / height)
+
+    rows = [_measured_row("Public Figures (test sample)", pf_boxes,
+                          pf_widths, pf_heights, total=len(sample))]
+
+    # --- Celebrity Faces original framing (cached boxes) -------------------
+    det = detection_df[detection_df["detected"]]
+    cf_boxes, cf_widths, cf_heights = [], [], []
+    for _, row in det.iterrows():
+        with Image.open(row["source_path"]) as im:
+            width, height = im.size
+        cf_boxes.append((float(row["box_x1"]), float(row["box_y1"]),
+                         float(row["box_x2"]), float(row["box_y2"])))
+        cf_widths.append((float(row["box_x2"]) - float(row["box_x1"])) / width)
+        cf_heights.append((float(row["box_y2"]) - float(row["box_y1"])) / height)
+    rows.append(_measured_row("Celebrity Faces (original)", cf_boxes,
+                              cf_widths, cf_heights, total=len(detection_df)))
+
+    # --- Expected face-box coverage after cropping with each margin --------
+    for margin in margins:
+        frac = 1.0 / (1.0 + 2.0 * float(margin))
+        area = frac * frac
+        rows.append({
+            "Dataset": f"MTCNN crop (margin {margin:+.2f})", "Kind": "expected after crop",
+            "Images": int(len(detection_df)), "Detected": int(len(det)),
+            "Box width frac mean": frac, "Box width frac median": frac,
+            "Box height frac mean": frac, "Box height frac median": frac,
+            "Box area frac mean": area, "Box area frac median": area,
+            "Fraction area > 1": float("nan"), "Fraction covers frame": float("nan"),
+        })
+    return pd.DataFrame(rows)
+
+
+def _build_margin_examples(detection_df, split, margins, n=None, seed=None):
+    """Same test images cropped at every margin, for the comparison figure."""
+    n = config.PHASE5_MARGIN_EXAMPLES if n is None else int(n)
+    seed = config.SEED if seed is None else int(seed)
+    boxes = _box_by_key(detection_df)
+    idx_to_class = split["idx_to_class"]
+    candidates = []
+    for path, label in zip(split["X_test"], split["y_test"]):
+        cls = idx_to_class[int(label)]
+        entry = boxes.get((cls, Path(path).name))
+        if entry is not None and entry["detected"]:
+            candidates.append((path, cls, entry["box"]))
+    if not candidates:
+        return []
+    rng = np.random.default_rng(seed)
+    picks = rng.choice(len(candidates), size=min(n, len(candidates)), replace=False)
+    rows = []
+    for idx in picks:
+        path, cls, box = candidates[int(idx)]
+        with Image.open(path) as im:
+            image = im.convert("RGB")
+            images = []
+            for margin in margins:
+                crop = _crop_with_margin(image, box, margin=margin)
+                images.append(np.asarray(crop, dtype=np.uint8))
+        rows.append({"title": f"{cls}\n{Path(path).name}", "images": images})
+    return rows
+
+
+def run_margin_experiment(transfer_model=None, split=None, detection_df=None,
+                          output_dir=None, device=None, seed=None, margins=None,
+                          save_outputs=True, log=print) -> dict:
+    """
+    Follow-up study: compare MTCNN crop margins (including negative margins
+    that crop inside the detected face box, closer to the tightly cropped
+    Public Figures images) using the same frozen transfer model and split.
+    """
+    seed = config.SEED if seed is None else int(seed)
+    margins = config.PHASE5_MARGIN_SWEEP if margins is None else tuple(margins)
+    dev = get_device(config.PHASE5_DEVICE if device is None else device)
+    out_dir = (Path(config.PHASE5_OUTPUT_DIR) / config.PHASE5_MARGIN_DIR
+               if output_dir is None else Path(output_dir))
+    if save_outputs:
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+    if split is None:
+        split = data.split_celebrity_faces(seed=seed)
+    if detection_df is None:
+        detection_csv = Path(config.PHASE5_OUTPUT_DIR) / "face_detection.csv"
+        if not detection_csv.exists():
+            raise FileNotFoundError(
+                f"Cached Phase 5 detections not found: {detection_csv}")
+        detection_df = pd.read_csv(detection_csv)
+    if transfer_model is None:
+        source_model, _ = load_source_model(device=dev)
+        ckpt_path = Path(config.PHASE5_OUTPUT_DIR) / "transfer_model.pt"
+        ckpt = torch.load(ckpt_path, map_location=dev, weights_only=False)
+        cfg = ckpt.get("config", {}) or {}
+        dropout = float(cfg.get("dropout", config.PHASE5_HEAD_DROPOUT))
+        num_classes = int(cfg.get("num_classes", len(split["classes"])))
+        head = build_classifier_head(num_classes, 256, dropout=dropout)
+        head.load_state_dict(ckpt["head_state_dict"])
+        transfer_model = build_transfer_model(
+            source_model, head, num_classes=num_classes, dropout=dropout,
+            device=dev)
+    transfer_model.eval()
+
+    class_names = list(split["classes"])
+    idx_to_class = split["idx_to_class"]
+    boxes = _box_by_key(detection_df)
+
+    # 1) framing comparison (Public Figures vs original Celebrity Faces)
+    mtcnn = build_mtcnn(device=dev)
+    framing_stats = compute_framing_stats(detection_df, mtcnn, seed=seed,
+                                          margins=margins, log=log)
+
+    # 2) baseline (no crop) + margin sweep on validation and test splits
+    rows = []
+    baseline_val = _evaluate_margin(
+        transfer_model, split["X_val"], split["y_val"], idx_to_class, boxes,
+        None, dev, class_names, "Original (no crop)")
+    baseline_test = _evaluate_margin(
+        transfer_model, split["X_test"], split["y_test"], idx_to_class, boxes,
+        None, dev, class_names, "Original (no crop)")
+    rows.append({
+        "Crop": "original (no crop)", "margin": None,
+        "val_loss": baseline_val["loss"], "val_acc": baseline_val["accuracy"],
+        "val_f1_macro": baseline_val["f1_macro"],
+        "test_loss": baseline_test["loss"], "test_acc": baseline_test["accuracy"],
+        "test_precision_macro": baseline_test["precision_macro"],
+        "test_recall_macro": baseline_test["recall_macro"],
+        "test_f1_macro": baseline_test["f1_macro"],
+        "test_auc_macro": baseline_test["auc_macro"],
+        "test_top5_acc": baseline_test["top5_accuracy"],
+    })
+    log(f"  margin sweep: original (no crop) val acc "
+        f"{baseline_val['accuracy'] * 100:.2f}% | test acc "
+        f"{baseline_test['accuracy'] * 100:.2f}%")
+
+    for margin in margins:
+        val_res = _evaluate_margin(
+            transfer_model, split["X_val"], split["y_val"], idx_to_class, boxes,
+            margin, dev, class_names, f"margin {margin:+.2f}")
+        test_res = _evaluate_margin(
+            transfer_model, split["X_test"], split["y_test"], idx_to_class, boxes,
+            margin, dev, class_names, f"margin {margin:+.2f}")
+        rows.append({
+            "Crop": f"margin {margin:+.2f}", "margin": float(margin),
+            "val_loss": val_res["loss"], "val_acc": val_res["accuracy"],
+            "val_f1_macro": val_res["f1_macro"],
+            "test_loss": test_res["loss"], "test_acc": test_res["accuracy"],
+            "test_precision_macro": test_res["precision_macro"],
+            "test_recall_macro": test_res["recall_macro"],
+            "test_f1_macro": test_res["f1_macro"],
+            "test_auc_macro": test_res["auc_macro"],
+            "test_top5_acc": test_res["top5_accuracy"],
+        })
+        log(f"  margin {margin:+.2f}: val acc {val_res['accuracy'] * 100:.2f}% "
+            f"| test acc {test_res['accuracy'] * 100:.2f}% "
+            f"| F1 {test_res['f1_macro']:.4f} | AUC {test_res['auc_macro']:.4f}")
+    margin_sweep = pd.DataFrame(rows)
+
+    # 3) figures
+    sweep_fig = viz.plot_margin_sweep(
+        margin_sweep,
+        title="MTCNN crop margin vs transfer accuracy (chance = 9.1%)")
+    examples = _build_margin_examples(detection_df, split, margins, seed=seed)
+    examples_fig = (viz.plot_margin_examples(
+        examples, margins,
+        title="Same test images cropped with each MTCNN margin "
+              "(negative = tighter than detected box)") if examples else None)
+
+    if save_outputs:
+        margin_sweep.to_csv(out_dir / "margin_sweep.csv", index=False)
+        framing_stats.to_csv(out_dir / "framing_stats.csv", index=False)
+        sweep_fig.savefig(out_dir / "margin_sweep.png", dpi=150,
+                          bbox_inches="tight")
+        if examples_fig is not None:
+            examples_fig.savefig(out_dir / "margin_examples.png", dpi=150,
+                                 bbox_inches="tight")
+        info = {
+            "seed": int(seed),
+            "margins": [float(m) for m in margins],
+            "default_margin": float(config.PHASE5_FACE_MARGIN),
+            "thresholds": [float(t) for t in config.PHASE5_MTCNN_THRESHOLDS],
+            "source_model": str(load_source_model.__name__),
+            "output_dir": str(out_dir),
+        }
+        (out_dir / "run_info.json").write_text(
+            json.dumps(_jsonable(info), indent=2), encoding="utf-8")
+
+    if examples_fig is not None:
+        plt.close(examples_fig)
+    plt.close(sweep_fig)
+    return {
+        "margin_sweep": margin_sweep,
+        "framing_stats": framing_stats,
+        "figures": {"margin_sweep": sweep_fig, "margin_examples": examples_fig},
+        "run_info": {"margins": [float(m) for m in margins]},
+        "output_dir": str(out_dir),
+    }
+
+# ---------------------------------------------------------------------------
 # Phase 5 pipeline
 # ---------------------------------------------------------------------------
 def _build_comparison(original_eval, processed_eval) -> pd.DataFrame:
@@ -585,7 +924,8 @@ def run_phase5(phase3_dir=None, device=None, seed=None, epochs=None,
                batch_size=None, optimizer=None, lr=None, weight_decay=None,
                dropout=None, prepare_data=True, force_detection=False,
                save_outputs=True, output_dir=None, processed_dir=None,
-               resume=True, early_stopping=None, mtcnn=None, log=print) -> dict:
+               resume=True, early_stopping=None, mtcnn=None,
+               run_margin_experiment_flag=True, log=print) -> dict:
     """
     Run the Phase 5 transfer-learning + face-detection pipeline.
 
@@ -784,17 +1124,40 @@ def run_phase5(phase3_dir=None, device=None, seed=None, epochs=None,
             json.dumps(_jsonable(run_info), indent=2), encoding="utf-8")
         (out_dir / "summary.txt").write_text(summary_text, encoding="utf-8")
 
-    figures = {
-        "face_detection_grid": detection_fig,
-        "comparison": comparison_fig,
-        "training_curves": training_curves_fig,
-        "original_confusion_matrix": original_figs.get("confusion_matrix"),
-        "original_roc_curves": original_figs.get("roc_curves"),
-        "original_sample_predictions": original_figs.get("sample_predictions"),
-        "processed_confusion_matrix": processed_figs.get("confusion_matrix"),
-        "processed_roc_curves": processed_figs.get("roc_curves"),
-        "processed_sample_predictions": processed_figs.get("sample_predictions"),
-    }
+    margin_result = None
+    if run_margin_experiment_flag:
+        log("  running MTCNN crop-margin follow-up experiment...")
+        margin_result = run_margin_experiment(
+            transfer_model=transfer_model, split=split_original,
+            detection_df=detection_df,
+            output_dir=out_dir / config.PHASE5_MARGIN_DIR,
+            device=dev, seed=seed, save_outputs=save_outputs, log=log)
+        margin_figs = margin_result.get("figures", {}) or {}
+        figures = {
+            "face_detection_grid": detection_fig,
+            "comparison": comparison_fig,
+            "training_curves": training_curves_fig,
+            "original_confusion_matrix": original_figs.get("confusion_matrix"),
+            "original_roc_curves": original_figs.get("roc_curves"),
+            "original_sample_predictions": original_figs.get("sample_predictions"),
+            "processed_confusion_matrix": processed_figs.get("confusion_matrix"),
+            "processed_roc_curves": processed_figs.get("roc_curves"),
+            "processed_sample_predictions": processed_figs.get("sample_predictions"),
+            "margin_sweep": margin_figs.get("margin_sweep"),
+            "margin_examples": margin_figs.get("margin_examples"),
+        }
+    else:
+        figures = {
+            "face_detection_grid": detection_fig,
+            "comparison": comparison_fig,
+            "training_curves": training_curves_fig,
+            "original_confusion_matrix": original_figs.get("confusion_matrix"),
+            "original_roc_curves": original_figs.get("roc_curves"),
+            "original_sample_predictions": original_figs.get("sample_predictions"),
+            "processed_confusion_matrix": processed_figs.get("confusion_matrix"),
+            "processed_roc_curves": processed_figs.get("roc_curves"),
+            "processed_sample_predictions": processed_figs.get("sample_predictions"),
+        }
     for fig in figures.values():
         if fig is not None:
             plt.close(fig)
@@ -809,6 +1172,7 @@ def run_phase5(phase3_dir=None, device=None, seed=None, epochs=None,
         "split_processed": split_processed,
         "face_detection": detection_df,
         "face_detection_summary": detection_summary,
+        "margin_experiment": margin_result,
         "metrics_original": original_eval["metrics"],
         "metrics_processed": processed_eval["metrics"],
         "per_class_original": original_eval["per_class"],
@@ -847,7 +1211,29 @@ def main(argv=None):
                         help="retrain the classifier head from scratch")
     parser.add_argument("--no-save", action="store_true",
                         help="do not write outputs/phase5")
+    parser.add_argument("--no-margin-sweep", action="store_true",
+                        help="skip the follow-up MTCNN crop-margin experiment")
+    parser.add_argument("--margin-sweep-only", action="store_true",
+                        help="only run the MTCNN crop-margin follow-up using "
+                             "the saved transfer model and cached detections")
     args = parser.parse_args(argv)
+
+    if args.margin_sweep_only:
+        out_dir = (Path(config.PHASE5_OUTPUT_DIR) / config.PHASE5_MARGIN_DIR
+                   if args.output_dir is None
+                   else Path(args.output_dir) / config.PHASE5_MARGIN_DIR)
+        res = run_margin_experiment(
+            output_dir=out_dir, device=args.device,
+            save_outputs=not args.no_save)
+        print()
+        print("Framing statistics:")
+        print(res["framing_stats"].round(4).to_string(index=False))
+        print()
+        print("Margin sweep:")
+        print(res["margin_sweep"].round(4).to_string(index=False))
+        print()
+        print("Outputs written to:", res["output_dir"])
+        return
 
     res = run_phase5(
         phase3_dir=args.phase3_dir,
@@ -859,6 +1245,7 @@ def main(argv=None):
         force_detection=args.force_detection,
         resume=not args.no_resume,
         save_outputs=not args.no_save,
+        run_margin_experiment_flag=not args.no_margin_sweep,
     )
 
     print()

@@ -610,6 +610,14 @@ def load_phase5_outputs(out_dir=None) -> dict:
                     if (head_dir / "training_history.csv").exists()
                     else pd.DataFrame())
 
+    margin_dir = out / config.PHASE5_MARGIN_DIR
+    margin_sweep = (_read_csv(margin_dir / "margin_sweep.csv")
+                    if (margin_dir / "margin_sweep.csv").exists()
+                    else pd.DataFrame())
+    framing_stats = (_read_csv(margin_dir / "framing_stats.csv")
+                     if (margin_dir / "framing_stats.csv").exists()
+                     else pd.DataFrame())
+
     figures = {}
     for name, path in (
         ("face_detection_grid", out / "face_detection_grid.png"),
@@ -623,6 +631,8 @@ def load_phase5_outputs(out_dir=None) -> dict:
         ("processed_roc_curves", proc_dir / "roc_curves.png"),
         ("processed_sample_predictions", proc_dir / "sample_predictions.png"),
         ("processed_misclassified_reference", proc_dir / "misclassified_reference.png"),
+        ("margin_sweep", margin_dir / "margin_sweep.png"),
+        ("margin_examples", margin_dir / "margin_examples.png"),
     ):
         if path.exists():
             figures[name] = _load_image(path)
@@ -696,6 +706,8 @@ def load_phase5_outputs(out_dir=None) -> dict:
         "predictions_original": predictions_original,
         "predictions_processed": predictions_processed,
         "comparison": comparison,
+        "margin_sweep": margin_sweep,
+        "framing_stats": framing_stats,
         "figures": figures,
         "run_info": info,
         "summary_text": summary_text,

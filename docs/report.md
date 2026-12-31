@@ -1312,6 +1312,32 @@ model — frozen backbone + trained head — is reconstructed for evaluation).
 
 ![Phase 5 — classifier-head training curves (frozen backbone)](../outputs/phase5/transfer_head/training_curves.png)
 
+### Why the classifier-head training curve fluctuates more than Phases 2/3
+
+The Phase 5 plot looks more jagged than the Phase 2 baseline and Phase 3 `E2_no_dropout` plots, but
+this is **not mainly because the trainable head has fewer parameters** (2,827 vs 595,026). It is a
+combination of the much smaller dataset and the fact that only a linear probe on frozen, weakly
+separating features is being trained:
+
+* **Coarse validation accuracy:** the validation split has **180** images, so one image is
+  **0.556 pp**, versus **0.029 pp** on the 3,500-image validation set used in Phases 2/3 (19.4×
+  coarser). A ±2 pp wiggle is only 3–4 images changing class.
+* **Long plateau near chance:** from epoch 61–111 the head sits at 34.4 % ± 1.3 pp validation
+  accuracy (range 31.1–37.2 %), so the same absolute noise is much more visible than during the
+  rapid climb of Phase 2/3. The mean absolute epoch-to-epoch validation change is **1.43 pp** in
+  Phase 5, compared with **1.36 pp** for the 87-epoch Phase 3 `E1` run, 4.01 pp for `E2` and
+  7.41 pp for the 17-epoch Phase 2 run — Phase 2 actually moved *more* per epoch, it just finished
+  before the noise became visually prominent.
+* **Small training set and dropout noise:** 840 training images with batch size 32 is only
+  **27 optimiser steps per epoch** (vs 438 for Phases 2/3), and `Dropout(0.3)` masks 30 % of the
+  256 frozen features on every step. Training accuracy itself moves by 1.46 pp per epoch on
+  average, confirming that the wiggle is optimiser/dropout noise rather than a validation-only
+  artefact. A constant Adam LR of 1e-3 with early-stopping patience 25 then keeps training for 25
+  epochs after the best epoch (86), so the plateau is shown for a long time.
+* **Frozen features cannot separate the 11 new identities well:** the head reaches only ~33–35 %
+  validation accuracy, so small changes in the decision boundary flip several held-out images. A
+  high-capacity model would not remove this validation noise; matching the feature domain would.
+
 | Metric (original test set) | Value |
 |---|---:|
 | Test loss | 1.8872 |
@@ -1434,24 +1460,255 @@ image of the predicted celebrity (rebuilt from `test_predictions.csv` when neede
   to 1.7511, macro precision rises 0.3356 → 0.4300, macro recall 0.3030 → 0.3879, macro F1 0.3003 →
   0.3643, macro AUC 0.8017 → 0.8613 and top-5 83.89 % → 86.11 %. In absolute terms +8.89 pp on
   180 test images is +16 correctly classified images (one image = 0.56 pp). The likely reason is
-  that the source `E2_no_dropout` backbone was trained on full frames with background and hair
-  (augmentation on, no dropout); cropping to the detected face removes background clutter and
-  centres/scales the face consistently, which matches the features better. Individual classes
-  respond differently: Denzel Washington improves strongly (F1 0.359 → 0.846, precision 1.000),
-  Megan Fox (0.381 → 0.583), Tom Hanks (0.324 → 0.468), Natalie Portman (0.261 → 0.450) and
-  Scarlett Johansson (0.506 → 0.539) also improve, while Brad Pitt and Sandra Bullock collapse to
-  F1 0.000 and Jennifer Lawrence falls from 0.320 to 0.222 (13 of her 15 images are sent to
-  Scarlett Johansson). With only 180 test images, one seed and a frozen backbone, the exact size of
-  the gain is noisy, but the direction is consistent across loss, accuracy, macro-F1, AUC and top-5.
-* **Applying face detection earlier (before Phase 1/2) would likely help further.** The positive
-  MTCNN result here suggests that face alignment removes a domain mismatch rather than hurting
-  the features. If the *source* model had itself been trained on centred, MTCNN-aligned face crops
-  of Public Figures, its backbone would learn identity features from faces rather than from full
-  scenes, and the train/test domains of this phase would match even more closely. Combined with
-  **unfreezing the last convolutional block** to fine-tune a few layers on Celebrity Faces (rather
-  than training only a linear head), that is the natural next step we would take with more
-  compute; the pipeline in `src/phase5.py` already exposes the frozen-feature extraction and
-  model-rebuild helpers needed for it.
+  that MTCNN cropping removes peripheral clutter and **centres and scale-normalises** the face
+  consistently relative to the tightly cropped Public Figures images the backbone was trained on
+  (their framing is measured in Question F). Individual classes respond differently: Denzel
+  Washington improves strongly (F1 0.359 → 0.846, precision 1.000), Megan Fox (0.381 → 0.583),
+  Tom Hanks (0.324 → 0.468), Natalie Portman (0.261 → 0.450) and Scarlett Johansson
+  (0.506 → 0.539) also improve, while Brad Pitt and Sandra Bullock collapse to F1 0.000 and
+  Jennifer Lawrence falls from 0.320 to 0.222 (13 of her 15 images are sent to Scarlett
+  Johansson). With only 180 test images, one seed and a frozen backbone, the exact size of the
+  gain is noisy, but the direction is consistent across loss, accuracy, macro-F1, AUC and top-5.
+* **Correction: the Public Figures source images are already tight face-only crops.** Measuring
+  the MTCNN boxes on a deterministic Public Figures test sample gives a mean box width of
+  **1.32×** and height of **1.77×** the image (mean area **2.40×** the frame; MTCNN's face box is
+  larger than the image itself for every detected sample, and covers the full frame for 90.8 % of
+  them). The original Celebrity Faces images, by contrast, have boxes covering only **0.35×**
+  width and **0.44×** height (area **0.17×** of the frame). So the source dataset has essentially
+  **no hair/background framing to fix** and can be regarded as already tightly cropped; running
+  MTCNN on Public Figures with the default margin would mostly just return the whole image.
+  The earlier suggestion that the source was trained on "full scenes/full frames with background
+  and hair" was therefore wrong. Whether making Celebrity Faces *even tighter* than the detected
+  face box would match the Public Figures domain better is tested directly in Question F.
+* **The natural next step is still fine-tuning, not only earlier face detection.** Face detection
+  before Phase 1/2 would have been nearly a no-op on Public Figures (Question F); a more promising
+  route is to **unfreeze the last convolutional block** and fine-tune it on Celebrity Faces (or to
+  standardise framing/alignment consistently in both domains and retrain the source with that
+  pipeline). The pipeline in `src/phase5.py` exposes the frozen-feature extraction and model
+  rebuild helpers needed for this.
+
+## Question F — follow-up: how tight should the MTCNN crop be?
+
+The Phase 1–4 Public Figures images are already single-face, tightly cropped pictures without
+much hair or background. To test whether making the Celebrity Faces crops *more like that* helps
+the frozen source features, `src.phase5.run_margin_experiment` (also callable via
+`python -m src.phase5 --margin-sweep-only`) keeps the MTCNN detector settings fixed
+(`thresholds=[0.6, 0.7, 0.7]`, `keep_all=True`) and sweeps the **crop margin** around the detected
+face box over `−0.20, −0.10, 0.00, +0.10, +0.20, +0.25, +0.30, +0.40, +0.60`. A **negative**
+margin crops *inside* the detected box (tighter, removing hair/ears/forehead/border), while a
+positive margin adds context around the face; the default used in Questions C–E is `+0.25`
+(face box fills 2/3 of the output frame). The same frozen transfer model and the identical
+180-image validation / 180-image test splits are used. Results are saved under
+`outputs/phase5/margin_experiment/` (`framing_stats.csv`, `margin_sweep.csv`,
+`margin_sweep.png`, `margin_examples.png`).
+
+### Framing comparison
+
+MTCNN box coverage relative to the image frame (box width/height divided by image width/height;
+values > 1 mean the face box is larger than the whole image):
+
+| Dataset | Images | Detected | Box width frac (mean / median) | Box height frac (mean / median) | Box area frac (mean / median) | Area > 1 | Box covers frame |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Public Figures (test sample) | 100 | 98 | 1.321 / 1.324 | 1.770 / 1.739 | 2.395 / 2.281 | 100 % | 90.8 % |
+| Celebrity Faces (original) | 1,200 | 1,199 | 0.353 / 0.347 | 0.443 / 0.431 | 0.173 / 0.152 | 0.33 % | 0.33 % |
+| MTCNN crop, margin −0.20 (expected box / output frame) | 1,200 | 1,199 | 1.667 | 1.667 | 2.778 | — | — |
+| MTCNN crop, margin 0.00 (expected) | 1,200 | 1,199 | 1.000 | 1.000 | 1.000 | — | — |
+| MTCNN crop, margin +0.25 (expected) | 1,200 | 1,199 | 0.667 | 0.667 | 0.444 | — | — |
+| MTCNN crop, margin +0.60 (expected) | 1,200 | 1,199 | 0.455 | 0.455 | 0.207 | — | — |
+
+The Public Figures images are not merely "face-only": on average MTCNN's own face box is
+**larger** than the image (area ≈ 2.4× the frame), which means those images are already cropped
+tighter than MTCNN's face box. A margin of about **−0.20** on Celebrity Faces (box area 2.78×
+frame) is the closest match to that framing. Expected coverage is `1 / (1 + 2·margin)` for width
+and height when clipping at the image border is ignored.
+
+![Public Figures vs Celebrity Faces framing and MTCNN margin examples](../outputs/phase5/margin_experiment/margin_examples.png)
+
+### Margin sweep results
+
+The sweep evaluates the same saved transfer model on on-the-fly crops of the original images
+(no JPEG re-encoding), so the `+0.25` row is essentially the Question D processed result
+(42.22 % accuracy; the tiny difference in macro-F1/AUC comes from avoiding the re-encoded JPEG
+copy used for the saved processed dataset).
+
+| Crop | Margin | Val accuracy | Test accuracy | Test loss | Test macro-F1 | Test macro-AUC | Test top-5 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Original (no crop) | — | 37.22 % | 33.33 % | 1.8872 | 0.3003 | 0.8017 | 83.89 % |
+| Tighter than box | −0.20 | 27.78 % | 25.56 % | 2.6932 | 0.1693 | 0.6476 | 66.11 % |
+| Tighter than box | −0.10 | 22.78 % | 25.56 % | 2.6751 | 0.1674 | 0.6765 | 70.56 % |
+| Box only | 0.00 | 23.33 % | 23.89 % | 2.4139 | 0.1722 | 0.7182 | 76.67 % |
+| Extra context | +0.10 | 28.89 % | 30.56 % | 2.0991 | 0.2417 | 0.7856 | 79.44 % |
+| Extra context | +0.20 | 38.33 % | 38.89 % | 1.8311 | 0.3185 | 0.8355 | 82.78 % |
+| Default | +0.25 | 42.78 % | **42.22 %** | 1.7472 | 0.3637 | **0.8616** | 86.67 % |
+| Extra context | +0.30 | **43.89 %** | 41.67 % | 1.7566 | **0.3763** | 0.8507 | 84.44 % |
+| Extra context | +0.40 | **43.89 %** | 39.44 % | 1.7383 | 0.3427 | 0.8569 | **87.78 %** |
+| Extra context | +0.60 | 39.44 % | 41.11 % | 1.7437 | 0.3686 | 0.8484 | 86.11 % |
+
+![MTCNN crop margin vs validation/test accuracy](../outputs/phase5/margin_experiment/margin_sweep.png)
+
+* **Making the crops as tight as the Public Figures framing does not help — it hurts badly.**
+  Negative margins and the box-only crop collapse from **42.22 %** to **23.89–25.56 %** test
+  accuracy (macro-F1 0.167–0.172, macro-AUC 0.648–0.718); even margin 0.00 is worse than the
+  uncropped original (33.33 %). The example grid shows why: cropping inside the MTCNN box cuts off
+  the mouth, chin, forehead and ears, so the face content itself is destroyed rather than just
+  background being removed. Matching the *numeric* box-coverage of Public Figures therefore does
+  not transfer the useful information.
+* **A moderate positive margin is best and the optimum is a broad plateau, not a single point.**
+  Validation accuracy peaks at +0.30/+0.40 (43.89 %) and test accuracy at +0.25 (42.22 %), but
+  +0.20 to +0.60 all stay in the 39–42 % test range; the default +0.25 is therefore a reasonable
+  choice (selected only by validation/visual inspection, not tuned on the test set). The
+  validation and test curves peak in the same region, so this is not a test-set fluke. A small
+  amount of hair/context around the face helps the frozen features; removing it entirely does
+  not.
+* **What this says about the domain gap.** The earlier idea that Phase 5 needed MTCNN because the
+  source had lots of background/hair is incorrect: the source Public Figures images are already
+  tighter than MTCNN's face box. MTCNN's **+8.89 pp** gain on original Celebrity Faces comes from
+  **centring and scale-normalising** the face and trimming excess border clutter, not from
+  recreating an extreme tightness. The remaining gap is a feature/identity-domain gap (the source
+  backbone was trained to identify 50 seen people from tightly framed portraits, not generic
+  face identity), which is better attacked by **fine-tuning the last convolutional block** on
+  Celebrity Faces than by cropping even tighter. Applying MTCNN before Phase 1/2 would have
+  changed almost nothing for Public Figures (90.8 % of detected boxes already cover the whole
+  frame); a useful future version would instead standardise framing/alignment consistently in
+  both domains and retrain the source with that pipeline.
+* **Caveats.** With 180 validation and 180 test images, one image is 0.56 pp and differences of
+  1–3 images between adjacent margins are noise; the sweep is a single seed and single frozen
+  head. The conclusion to rely on is the large, consistent gap between destructive over-tight
+  crops and moderate-context crops, plus the validation/test agreement on the broad +0.25–+0.40
+  plateau.
+
+---
+
+# Discussion — comparison with ImageNet ILSVRC (2012–2014)
+
+The lecture slide *RESULTS* reports the ILSVRC image-classification results for 2012–2014. The task
+is to classify a natural image into **1,000 object classes**, using ImageNet ILSVRC (about
+**1.2 million** training images, 50k validation and 100k test images). The reported metric is
+**top-5 error** — the percentage of test images for which the true class is not among the model's
+five highest-probability predictions — so top-5 accuracy = 100 % − top-5 error. The teams are
+SuperVision (AlexNet, 2012 winner), Clarifai (2013), MSRA, VGG and GoogLeNet (2014 winner);
+"ImageNet 22k" marks rows that additionally trained on the full ImageNet (~22,000 categories).
+
+| Team | Year | Top-5 error | Top-5 accuracy |
+|---|---|---:|---:|
+| SuperVision (AlexNet) | 2012 | 16.4 % | 83.6 % |
+| SuperVision + ImageNet 22k | 2012 | 15.3 % | 84.7 % |
+| Clarifai | 2013 | 11.7 % | 88.3 % |
+| Clarifai + ImageNet 22k | 2013 | 11.2 % | 88.8 % |
+| MSRA | 2014 | 7.35 % | 92.65 % |
+| VGG | 2014 | 7.32 % | 92.68 % |
+| GoogLeNet | 2014 | 6.67 % | 93.33 % |
+
+## Our results in the same metric
+
+Our project is also image classification, but with 50 Public Figures identities, 14,000 train /
+3,500 validation / 4,000 test images, a from-scratch CNN of ~596K parameters and no external data or
+pretrained weights. The metric definitions are identical.
+
+| | ILSVRC (2012–2014) | Phase 2 baseline | Phase 3 final (E2_no_dropout) | Phase 3 best test (E1) |
+|---|---:|---:|---:|---:|
+| Classes | 1,000 | 50 | 50 | 50 |
+| Training images | ~1.2 million | 14,000 | 14,000 | 14,000 |
+| Test images | 100,000 | 4,000 | 4,000 | 4,000 |
+| Model size | millions–tens of millions | 595,026 | 596,434 | 596,434 |
+| Top-1 accuracy | not in table | 84.70 % | 94.17 % | 94.62 % |
+| Top-5 accuracy | 83.6–93.33 % | 94.00 % | 98.42 % | 98.60 % |
+| Top-5 error | 16.4–6.67 % | 6.00 % | 1.58 % | 1.40 % |
+
+In raw numbers, the Phase 2 baseline top-5 error (6.00 %) is already numerically between VGG
+(7.32 %) and GoogLeNet (6.67 %), and the Phase 3 top-5 error (1.58 % for the selected E2 model,
+1.40 % for E1) is numerically lower than GoogLeNet's 6.67 %. **This is not an apples-to-apples
+comparison** and we cannot claim to beat those models:
+
+1. **50 classes vs 1,000.** Random guessing gives 2 % top-1 / 10 % top-5 accuracy on 50 classes
+   but 0.1 % / 0.5 % on 1,000, so a 50-way problem is intrinsically much easier.
+2. **Dataset size.** 14,000 training and 4,000 test images vs ~1.2 million and 100,000 (about
+   85× and 25× larger).
+3. **Data domain.** Our images are tightly cropped face photographs of 50 identities, whereas
+   ImageNet has 1,000 widely varying objects and scenes with pose/scale/occlusion/clutter variation.
+4. **Model size and compute.** Our CNN is < 1M parameters; AlexNet and Clarifai are ~60M, VGG
+   ~138M and GoogLeNet ~6.8M, trained for days on multi-GPU clusters.
+5. **Evaluation protocol.** ILSVRC entries typically report ensembles with multi-crop/multi-scale
+   test-time averaging, while ours is one model, one seed and one single-view pass. Even the same
+   network loses roughly 1–2 top-5 points without these tricks.
+
+## Techniques the ILSVRC teams had that we do not
+
+**Architecture ideas**
+
+| Idea | Who used it | What it does | Our version |
+|---|---|---|---|
+| Inception modules (parallel 1×1, 3×3, 5×5 branches + pooling) | GoogLeNet | Multi-scale features at the same layer | single 3×3 conv chain |
+| 1×1 bottleneck convolutions | GoogLeNet | Cheap channel reduction before expensive convs | none |
+| Auxiliary classifier heads | GoogLeNet | Extra losses on intermediate layers for gradient signal/regularisation | none |
+| Very deep stacks of small 3×3 convs | VGG | Depth is the main accuracy driver | only 7 convs |
+| Spatial Pyramid Pooling (SPP) / multi-scale spatial pooling | MSRA (SPP-net) | Arbitrary input size and multi-scale spatial features | fixed 1×1 global average pooling |
+| LRN (Local Response Normalization) | AlexNet | Cross-channel normalisation for early convergence | we use BatchNorm instead (modern and better) |
+| Deconvolution visualisation to tune architecture | Clarifai / ZFNet | Inspect learned features and adjust kernels/strides | none |
+| Large FC heads (4096-dim) | AlexNet, VGG | Extra classifier capacity | GAP → Linear(256→50) |
+| Residual / skip connections | not in this table (ResNet, 2015) | Makes very deep networks trainable | none |
+
+We already share several of their good ideas — ReLU and max-pooling (AlexNet), dropout (ours is
+`Dropout(0.3)` + `Dropout2d(0.3)`, theirs mostly p = 0.5 on large FC layers), global average
+pooling (GoogLeNet used it to replace huge FC layers) — and we have post-2014 improvements:
+BatchNorm (introduced 2015; none of the table's models used it) and Adam (they used SGD +
+momentum).
+
+**Training / optimisation ideas**
+
+| Idea | Used by | Our status |
+|---|---|---|
+| Learning-rate schedule (step / polynomial / cosine decay, or drops on plateau) | AlexNet, VGG, GoogLeNet | no scheduler; constant LR. Several runs still improved late (E1 best epoch 86, E3 92, E4 90), so a schedule is a clear missing ingredient. |
+| Carefully tuned SGD + momentum + weight decay | all of them | mostly Adam + fixed LR; E4 tried SGD (lr 1e-2, constant, momentum 0.9) once and trailed E1. |
+| Long training on large compute (weeks, multi-GPU clusters, large batches) | all of them | ~0.8–2.5 h per run on one Colab GPU, 31–93 epochs. |
+| Multi-GPU / channel-split training | AlexNet (two GTX 580s) | one GPU. |
+| Ensembles of several trained models | VGG, GoogLeNet, Clarifai | one model, one seed, one selected checkpoint (ensembles typically add ~1–2 top-5 points). |
+| Multi-crop / multi-scale / dense test-time evaluation (TTA) | AlexNet, VGG, GoogLeNet | single deterministic pass: resize to 224×224, normalize, forward once. |
+
+**Data and augmentation ideas**
+
+| Idea | Used by | Our version |
+|---|---|---|
+| Random resized crops, random crop position, scale and aspect jitter (the most important ImageNet augmentation) | AlexNet, VGG, GoogLeNet | only `Resize((224,224))` (squash), horizontal flip p = 0.5, ±8° rotation, mild ColorJitter; no random cropping or scale jitter |
+| PCA colour augmentation ("colour casting") | AlexNet | standard ColorJitter (±0.2 brightness/contrast/saturation) |
+| Multi-scale training | VGG, GoogLeNet, SPP-net | fixed 224×224 |
+| Test-time crop/view averaging | all | none |
+| External data (ImageNet-22k) | SuperVision and Clarifai rows | none; note GoogLeNet/VGG won without external data, so it is not the main gap |
+| Very large data volume | 1.2M images, 1,000 classes | 14,000 images, 50 classes (E2 reaches 99.23 % validation by epoch 23 and then mildly overfits, so more capacity is not what our task needs) |
+
+## What if we added convolutions and trained on ImageNet?
+
+This is a reasoned thought experiment — no such experiment was run — but the following ladder
+follows from the table and our code:
+
+1. **As-is under the < 1M parameter limit, 1,000 classes, current recipe.** Changing the classifier
+   from 50 to 1,000 classes raises the linear head from `(256+1)×50 = 12,850` to
+   `(256+1)×1000 = 257,000` parameters, making the whole `ImprovedCNN` **840,584** parameters and
+   leaving only ~159k under the limit. A single 256→512 3×3 convolution costs
+   `(9×256+1)×512 = 1,180,160` parameters — more than the entire allowed budget — so at most a
+   modest conv layer or two could be added. Capacity is the hard blocker: we would expect a top-5
+   error far worse than AlexNet's 16.4 %.
+2. **Lift the parameter limit and scale the plain CNN (say 10–30M parameters), keeping only our
+   current methods** (BatchNorm, dropout 0.3, flip/rotate/jitter, Adam, weight decay 1e-4, constant
+   LR, single model, single-view evaluation). We would plausibly land in the **AlexNet / Clarifai
+   tier (~11–17 % top-5 error)** and probably not reach VGG (7.32 %) or GoogLeNet (6.67 %, ~6.8M
+   parameters). BatchNorm and Adam are genuine modern advantages, but constant LR, weak crop/scale
+   augmentation and no ensembling would cap us.
+3. **Add the missing ideas** from the table: random resized crop + scale/aspect jitter, an LR
+   schedule (step / cosine / polynomial), tuned SGD or Adam, much longer training on 1.2M images,
+   multi-crop/multi-scale TTA and an ensemble of several such models. Then a deep VGG-like plain CNN
+   with BatchNorm and dropout becomes plausible at roughly **7–10 % top-5 error**, i.e. competitive
+   with VGG (7.32 %) and near GoogLeNet (6.67 %). To reliably beat GoogLeNet's 2014 number from
+   scratch we would want post-2014 ideas not in this table: residual connections (ResNet 2015,
+   3.57 % top-5 error), Inception-v2/v3 with BatchNorm, and better initialisation/optimisers.
+4. **Project takeaway.** "Adding another convolution" is not what separates a 596K-parameter,
+   50-class model from ImageNet winners. The real missing ingredients are **scale** (data,
+   width/depth, compute), **architecture motifs** (Inception, deeper stacks, later residuals),
+   **LR schedules**, **stronger crop/scale augmentation**, and **ensembling + multi-crop test-time
+   averaging**. Our Phase 2 → Phase 3 improvement (84.70 % → 94.17 % top-1, 94.00 % → 98.42 %
+   top-5, top-5 error 6.00 % → 1.58 %) shows the right direction — BatchNorm, regularisation,
+   augmentation and longer training with early stopping — but the ImageNet table measures a
+   different league of task difficulty.
 
 ---
 

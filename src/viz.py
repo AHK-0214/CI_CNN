@@ -672,6 +672,69 @@ def plot_face_detection_grid(samples, ncols=4, title=""):
     return fig
 
 
+def plot_margin_sweep(df, title="", figsize=(10.5, 5.0)):
+    """
+    Plot validation / test accuracy and test macro-F1 / macro-AUC against the
+    MTCNN crop margin (negative = tighter than the detected face box).
+    """
+    data = df[df["margin"].notna()].sort_values("margin")
+    x = data["margin"].astype(float).to_numpy()
+    fig, ax = plt.subplots(figsize=figsize)
+    series = [
+        ("val_acc", "Validation accuracy", "o-"),
+        ("test_acc", "Test accuracy", "s-"),
+        ("test_f1_macro", "Test macro-F1", "^--"),
+        ("test_auc_macro", "Test macro-AUC", "d--"),
+    ]
+    for col, label, style in series:
+        if col in data.columns:
+            ax.plot(x, data[col].astype(float).to_numpy(), style, label=label,
+                    markersize=5, linewidth=1.5)
+    ax.axvline(0.0, color="grey", linestyle=":", linewidth=1.0)
+    ax.axvline(0.25, color="tab:green", linestyle=":", linewidth=1.0,
+               label="default margin 0.25")
+    ax.axhline(1.0 / 11.0, color="black", linestyle=":", linewidth=0.8,
+               label="11-class chance (9.1%)")
+    ax.set_xlabel("MTCNN crop margin (negative = tighter crop inside detected face box)")
+    ax.set_ylabel("Score")
+    ax.set_title(title)
+    ax.grid(alpha=0.25)
+    ax.legend(fontsize=8, loc="best")
+    fig.tight_layout()
+    return fig
+
+def plot_margin_examples(rows, margins, title=""):
+    """
+    Grid of the same test images cropped with every margin in *margins*.
+
+    ``rows`` is a list of dicts with ``title`` and ``images`` (a list of
+    H x W x 3 arrays, one per margin).
+    """
+    rows = list(rows)
+    margins = list(margins)
+    nrows, ncols = len(rows), len(margins)
+    fig, axes = plt.subplots(nrows, ncols,
+                             figsize=(ncols * 1.55 + 0.5, nrows * 1.85 + 0.5))
+    axes = np.atleast_2d(axes)
+    for r in range(nrows):
+        for c in range(ncols):
+            ax = axes[r, c]
+            ax.axis("off")
+            if r >= len(rows) or c >= len(margins):
+                continue
+            image = np.clip(np.asarray(rows[r]["images"][c], dtype=float), 0, 255)
+            if image.max() <= 1.0:
+                image = image * 255.0
+            ax.imshow(image.astype(np.uint8))
+            if r == 0:
+                ax.set_title(f"margin {margins[c]:+.2f}", fontsize=7.5, pad=2)
+            if c == 0:
+                ax.text(-0.08, 0.5, rows[r]["title"], transform=ax.transAxes,
+                        ha="right", va="center", fontsize=7.0)
+    fig.suptitle(title, fontsize=12)
+    fig.tight_layout()
+    return fig
+
 def plot_transfer_comparison(df, metrics, title="", figsize=(11, 4.6)):
     """
     Grouped bar chart comparing the transfer model on original vs processed data.
