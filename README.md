@@ -84,11 +84,10 @@ experiment trains for at most `config.PHASE3_MAX_EPOCHS = 100` epochs and stops 
 monitored validation accuracy does not improve by at least
 `config.PHASE3_EARLY_STOPPING["min_delta"] = 0.003` for `patience = 8` consecutive epochs
 (standard early stopping — Prechelt 1998; Keras `EarlyStopping`; PyTorch Lightning
-`EarlyStopping`), restoring the best validation checkpoint.  The thresholds are calibrated to the
-saved epoch-val accuracy curves so runs stop before the 100-epoch maximum and near the epoch
-counts of the saved histories (replaying the curves with this rule stops at roughly E1 75 /
-E2 21 / E3 87 / E4 86 / E5 65 / E6 58 vs saved 70/15/80/80/60/60).  A resumed run continues from
-its saved checkpoint under this same policy (e.g. E2 continues from epoch 15 like the others).
+`EarlyStopping`), restoring the best validation checkpoint.  A resumed run continues from
+its saved checkpoint under this same policy; the saved final snapshot has all six
+experiments stopped early at 87 / 31 / 93 / 93 / 58 / 51 epochs (best epochs 86 / 23 /
+92 / 90 / 56 / 43).
 Outputs are written to `outputs/phase3/` (or `outputs/phase3_extended/` with `--extended` / in
 the notebook on Drive): per-experiment checkpoints/histories/curves under `experiments/<name>/`,
 the tuning summary (`experiments_summary.csv` + `.png`), the best model (`best_model.pt`,
@@ -111,7 +110,7 @@ Pillow rebuild that can fail on Colab; the notebook installs it with
 For a local install use the same command after `pip install -r requirements.txt`.
 
 Phase 4 loads the saved best Phase 3 checkpoint (`outputs/phase3/best_model.pt`, i.e.
-`E6_no_augmentation`) **without retraining** and writes interpretation artifacts to
+`E2_no_dropout`) **without retraining** and writes interpretation artifacts to
 `outputs/phase4/`: convolution filter grids and per-layer filter statistics/norms
 (`filters_*.png`, `filter_norms.png`, `filter_stats.csv`), ReLU feature maps and activation
 statistics (`feature_maps_*.png`, `feature_map_stats.csv`), Grad-CAM localisation for 6 correct +
@@ -147,17 +146,17 @@ the results.  Phase 4 reads the saved `outputs/phase4/` snapshot and Phase 5 rea
 `outputs/phase5/` snapshot in this mode.  If a phase's saved outputs are missing from the
 snapshot, that phase's cell runs it automatically instead of failing (Phase 2/3 train, Phase 4
 interprets the restored Phase 3 model, Phase 5 trains the new head and runs MTCNN).  A saved
-Phase 2 snapshot trained under the older 15-epoch / no-early-stopping policy is detected as
+Phase 2 snapshot trained under the older fixed-budget / no-early-stopping policy is detected as
 stale (`run_info.json`) and retrained automatically under the same max-100 epoch +
-early-stopping policy as Phase 3.  The final Phase 3
+early-stopping policy as Phase 3; the current Phase 2 snapshot already follows that policy
+(best checkpoint epoch 12, early-stopped at epoch 17).  The final Phase 3
 snapshot is read from `MyDrive/Colab Notebooks/CI_CNN/outputs/phase3_extended/` (with local
 `outputs/phase3_extended/` / `outputs/phase3/` fallbacks).  The final snapshot contains all six
 tuning experiments (E1–E6, including `E2_no_dropout`; older five-experiment snapshots are
 accepted and the E2 row is merged from another snapshot when available).  Set
 `RERUN_TRAINING = True` only to run the training pipeline again; checkpoints are then resumed
 unless `RESUME_FROM_CHECKPOINTS = False` (retrain from scratch), so completed / early-stopped
-runs and epochs do not consume runtime again — E2 continues from epoch 15 under the same
-max-100 early-stopping policy as the other experiments.
+runs and epochs do not consume runtime again.
 
 ## Phase 2 baseline at a glance
 
@@ -169,7 +168,9 @@ max-100 early-stopping policy as the other experiments.
 * Deliberately **no** data augmentation, dropout, weight decay or BatchNorm, so later phases
   have a clean baseline to improve against.
 * Trained under the **same max-100-epoch + early-stopping policy as Phase 3** (monitor
-  `val_acc`, `min_delta = 0.003`, `patience = 8`, restore best checkpoint) for a fair comparison.
+  `val_acc`, `min_delta = 0.003`, `patience = 8`, restore best checkpoint) for a fair comparison;
+  the saved run resumed from the earlier 15-epoch checkpoint, early-stopped at epoch 17, and keeps
+  the best checkpoint from epoch 12 (97.66 % validation accuracy, 84.70 % test accuracy).
 * Best checkpoint = highest validation accuracy (ties broken by lower validation loss).
 * For every misclassified sample, `misclassified_reference.png` (loaded or regenerated from
   `test_predictions.csv` even in snapshot mode) shows the true test image beside an example of
@@ -192,31 +193,29 @@ max-100 early-stopping policy as the other experiments.
   the test set and compared with Phase 2.
 * Shared training/evaluation logic lives in `src/engine.py` (used by both Phase 2 and Phase 3).
 
-The saved final snapshot (6/6 experiments; the saved histories ended at 70/15/80/80/60/60 epochs
-under earlier fixed budgets; `RERUN_TRAINING = False` loads these results without training,
-while `True` continues from the checkpoints under the unified max-100 early-stopping policy):
+The saved final snapshot (6/6 experiments; all six were trained under the unified early-stopping
+policy and stopped at 87 / 31 / 93 / 93 / 58 / 51 epochs; `RERUN_TRAINING = False` loads these
+results without training, while `True` continues from the checkpoints under the same policy):
 
 | Experiment | Epochs done | Best epoch | Best val acc | Best val loss | Test acc | Test loss |
 |---|---|---|---|---|---|---|
-| `E1_bn_drop0.3_aug_adam_1e-3` | 70 | 70 | 96.49% | 0.1472 | **93.48%** | 0.2603 |
-| `E2_no_dropout` | 15 | 13 | 96.11% | 0.1536 | 90.33% | 0.3483 |
-| `E3_adam_lr3e-4` | 80 | 79 | 94.97% | 0.1992 | 91.68% | 0.3144 |
-| `E4_sgd_lr1e-2` | 80 | 78 | 94.80% | 0.2064 | 92.03% | 0.3024 |
-| `E5_batch64` | 60 | 58 | 95.77% | 0.1483 | 92.18% | 0.2823 |
-| `E6_no_augmentation` | 60 | 60 | **98.66%** | **0.0672** | 93.20% | 0.2726 |
+| `E1_bn_drop0.3_aug_adam_1e-3` | 87 | 86 | 97.20% | 0.1213 | **94.62%** | **0.2254** |
+| `E2_no_dropout` | 31 | 23 | **99.23%** | **0.0430** | 94.17% | 0.2296 |
+| `E3_adam_lr3e-4` | 93 | 92 | 96.34% | 0.1555 | 92.85% | 0.2697 |
+| `E4_sgd_lr1e-2` | 93 | 90 | 96.14% | 0.1525 | 93.10% | 0.2651 |
+| `E5_batch64` | 58 | 56 | 95.20% | 0.1945 | 92.25% | 0.2974 |
+| `E6_no_augmentation` | 51 | 43 | 97.43% | 0.1414 | 91.22% | 0.3577 |
 
-`E6_no_augmentation` wins by validation accuracy (98.66%, val loss 0.0672; test acc 93.20%,
-test loss 0.2726, macro F1 93.21%, macro AUC 0.9987, top-5 97.85%), improving test accuracy by
-+8.50 pp over the Phase 2 baseline (84.70%).  `E1` has the highest test accuracy (93.48%) but a
-lower validation accuracy (96.49%), and model selection uses validation only.  The saved
-`E2_no_dropout` history (15 epochs) peaks at epoch 13 (val 96.11%, test 90.33%) and then
-degrades by epoch 15 (val 92.60%, val loss 0.2483, train acc 97.96%), illustrating why early
-stopping / best-checkpoint restoration matters; resuming E2 under the unified policy continues
-from that saved epoch-15 checkpoint and keeps the best validation checkpoint.  Replaying the
-saved curves with the current `min_delta = 0.003`, `patience = 8` rule stops at about epochs
-E1 75 / E2 21 / E3 87 / E4 86 / E5 65 / E6 58 — before the 100-epoch maximum and close to the
-saved history lengths (E6 already stops at epoch 58 inside its saved 60-epoch history).  The
-notebook writes Phase 3 outputs to Google Drive
+`E2_no_dropout` wins by validation accuracy (99.23%, val loss 0.0430; test acc 94.17%,
+test loss 0.2296, macro F1 94.24%, macro AUC 0.9989, top-5 98.42%), improving test accuracy by
++9.47 pp over the Phase 2 baseline (84.70%).  `E1` has the highest test accuracy (94.62%) and
+lowest test loss (0.2254) but a lower validation accuracy (97.20%), and model selection uses
+validation only; the 0.45 pp E1–E2 test gap is within single-seed noise.  Under the unified
+policy `E2_no_dropout` is fast (31 epochs, ≈ 0.83 h) and peaks at epoch 23, then drifts slightly
+down to 98.03% validation accuracy by epoch 31; best-checkpoint restoration preserves the 99.23%
+peak.  `E6_no_augmentation` is the reanalysis cautionary case: 97.43% validation accuracy but the
+lowest test accuracy (91.22%) and highest test loss (0.3577), a 6.21 pp validation–test gap.
+The notebook writes Phase 3 outputs to Google Drive
 (`PERSIST_TO_DRIVE = True`), so every completed experiment / epoch survives Colab timeouts and
 the next session resumes from there.  Results are written incrementally: after every epoch the
 checkpoint is saved; after every finished experiment its best checkpoint is evaluated on the
@@ -226,34 +225,37 @@ final comparison table has two rows (Phase 2 baseline and the final Phase 3 mode
 
 ## Phase 4 at a glance
 
-* Interprets the saved Phase 3 winner (`E6_no_augmentation`, 93.20 % test accuracy) **without
+* Interprets the saved Phase 3 winner (`E2_no_dropout`, 94.17 % test accuracy) **without
   retraining or changing weights**.
-* **Filters:** five convolution layers across early/middle/late depth; first-layer RGB kernels and
-  channel-averaged deeper kernels, per-layer weight statistics and per-filter L2 norms.
-* **Feature maps:** ReLU activations from block 1 to block 4, with statistics showing the expected
-  hierarchy (high-resolution dense edge maps early → sparse, wide, coarse face-layout maps late).
+* **Filters:** five convolution layers across early/middle/late depth (`features.0, 3, 7, 17, 21`);
+  first-layer RGB kernels and channel-averaged deeper kernels, per-layer weight statistics and
+  per-filter L2 norms.
+* **Feature maps:** ReLU activations from block 1 to block 4 (`features.2, 5, 12, 16, 19, 23`),
+  with statistics showing the expected hierarchy (high-resolution dense edge maps early → sparse,
+  wide, coarse face-layout maps late; no dead ReLU stage).
 * **Grad-CAM:** predicted-class maps for 6 correct + 6 misclassified test images (mean central-face
-  mass 0.518 vs 0.36 chance; 0.491 correct, 0.545 misclassified), showing that errors are
+  mass 0.514 vs 0.36 chance; 0.512 correct, 0.516 misclassified), showing that errors are
   face-driven lookalike confusions rather than background shortcuts.
 * **Occlusion sensitivity:** 32×32 grey patch, stride 32 (7×7 grid), on 3 correct + 3
-  misclassified images; mean central positive-drop share 0.453 (chance 0.36) and moderate agreement
-  with Grad-CAM (Pearson r = 0.541, top-25 % mask IoU = 0.491).
+  misclassified images; mean central positive-drop share 0.588 (chance 0.36) and moderate agreement
+  with Grad-CAM (Pearson r = 0.531, top-25 % mask IoU = 0.345).
 
 ## Phase 5 at a glance
 
-* Source model = the saved Phase 3 winner `E6_no_augmentation` (50 Public Figures classes,
-  596,434 params, 93.20 % test). The 50-class classifier is **replaced** by a new 11-class head
+* Source model = the saved Phase 3 winner `E2_no_dropout` (50 Public Figures classes,
+  596,434 params, 94.17 % test). The 50-class classifier is **replaced** by a new 11-class head
   (`Dropout(0.3) → Linear(256 → 11)`, 2,827 params) and the backbone (583,584 params) is **frozen**;
   only the head is trained on Celebrity Faces (840 / 180 / 180 split, seed 429).
-* Transfer model on the **original** Celebrity Faces test set: **34.44 %** accuracy, macro-F1 0.296,
-  macro-AUC 0.766, top-5 76.67 % — well above the 9.1 % chance level but a **weak** linear probe,
+* Transfer model on the **original** Celebrity Faces test set: **32.22 %** accuracy, macro-F1 0.293,
+  macro-AUC 0.787, top-5 81.67 % — well above the 9.1 % chance level but a **weak** linear probe,
   because the backbone was trained from scratch on the 50 Public Figures identities rather than on
   generic faces.
 * **MTCNN** (`thresholds=[0.6, 0.7, 0.7]`, `keep_all=True`) detects a face in **1,199 / 1,200
   (99.92 %)** images; the largest of multiple faces is kept (113 multi-face images). On the
-  MTCNN-cropped test set (identical split) the same model scores **31.11 %** accuracy
-  (macro-AUC 0.795, top-5 77.22 %) — i.e. face cropping did **not** improve accuracy here
-  (−3.33 pp) within test noise, since the frozen features relied on full-frame context.
+  MTCNN-cropped test set (identical split) the same model scores **40.00 %** accuracy
+  (macro-F1 0.351, macro-AUC 0.848, top-5 85.56 %) — i.e. face cropping **helps clearly here**
+  (**+7.78 pp**, +14 test images) with this source model, since the `E2_no_dropout` backbone was
+  trained on full frames and cropping removes background clutter and centres/scales the face.
 * Discussion: applying face detection **before** Phase 1/2 (training the source on aligned face
   crops) plus fine-tuning the last block instead of only a linear head is the natural next step.
 

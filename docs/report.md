@@ -240,13 +240,14 @@ model.
 
 # Phase 2 — CNN baseline: design & training (25 points)
 
-> **Policy update (fair comparison).** Phase 2 now uses the **same training policy as Phase 3**:
-> up to **100 epochs** (`config.PHASE2_MAX_EPOCHS = 100`) with early stopping on `val_acc`
-> (`min_delta = 0.003`, `patience = 8`, restore the best validation checkpoint). The saved
-> numeric snapshot in this Phase 2 section below comes from the earlier 15-epoch run; the
-> notebook detects that legacy snapshot from `run_info.json` and retrains Phase 2 on the GPU
-> runtime, refreshing all Phase 2 tables/figures and its row in the Phase 2 vs Phase 3
-> comparison table.
+> **Unified training policy (fair comparison).** Phase 2 uses the **same training policy as
+> Phase 3**: up to **100 epochs** (`config.PHASE2_MAX_EPOCHS = 100`) with early stopping on
+> `val_acc` (`min_delta = 0.003`, `patience = 8`, restore the best validation checkpoint).
+> The saved snapshot is the final run under this policy: it resumed from the earlier 15-epoch
+> checkpoint, trained epochs 16–17, and early-stopped at **epoch 17**. The best validation
+> checkpoint remains **epoch 12**, so its validation and test metrics are unchanged, but the
+> saved history/curves and metadata (`stopped_early = true`, `stopped_epoch = 17`) now reflect
+> the unified policy.
 
 The Phase 2 model is a small convolutional neural network designed **from scratch** — all weights
 are randomly initialised, **no pretrained weights** are used — and trained on the `Public Figures`
@@ -342,7 +343,7 @@ to `outputs/phase2/architecture.txt`.
 | Optimizer | Adam (`lr = 1e-3`, PyTorch default β₁ = 0.9, β₂ = 0.999, ε = 1e-8) |
 | Weight decay | 0.0 (no regularisation) |
 | Batch size | 32 (438 train batches / 110 validation batches per epoch) |
-| Epochs | maximum 100 (`config.PHASE2_MAX_EPOCHS = 100`), early stopping usually ends earlier |
+| Epochs | maximum 100 (`config.PHASE2_MAX_EPOCHS = 100`); early-stopped at epoch 17 (best checkpoint epoch 12) |
 | Random seed | 429 (`random`, NumPy, PyTorch, CUDA) |
 | Device | CUDA when available (Colab T4 GPU), otherwise CPU (`device="auto"`) |
 | Data augmentation | none (identical train/eval transforms) |
@@ -360,45 +361,46 @@ on the test set.
 
 ![Baseline CNN — training and validation loss/accuracy curves](../outputs/phase2/training_curves.png)
 
-The saved training history (15 epochs, from the earlier fixed-budget run, in
-`outputs/phase2/training_history.csv`) is summarised in the table below; it is refreshed when
-Phase 2 is retrained under the unified max-100 early-stopping policy.
+The saved training history (17 epochs in `outputs/phase2/training_history.csv`; 15 epochs
+from the first run plus 2 resumed epochs under the unified policy) is summarised below.
 
 | Quantity | Value |
-|---|---|
+|---|---:|
 | Best epoch (`run_info.json → best_epoch`) | 12 |
 | Best validation accuracy (`best_val_acc`) | **97.66 %** (0.9766) |
 | Best validation loss (`best_val_loss`) | **0.1685** |
 | Training accuracy at the best epoch | 97.74 % (0.9774) |
 | Training loss at the best epoch | 0.0794 |
-| Final epoch (15) validation accuracy / loss | 96.20 % / 0.2069 |
-| Final epoch (15) training accuracy / loss | 98.21 % / 0.0631 |
-| Total training time (`total_training_time_sec`, on a T4 GPU) | 1,080.53 s (≈ 18.0 min) |
+| Final epoch (17) validation accuracy / loss | 92.89 % / 0.3667 |
+| Final epoch (17) training accuracy / loss | 98.51 % / 0.0456 |
+| Early stopping | yes, at epoch 17 (`stopped_early = true`, `stopped_epoch = 17`) |
+| Total training time (`total_training_time_sec`, on a T4 GPU) | 1,239.60 s ≈ 20.7 min (1,080.53 s for epochs 1–15 + 159.07 s for epochs 16–17) |
 
 ### Analysis — train/validation/test behaviour and overfitting
 
 * **Train vs validation behaviour.** At the best epoch (12), training accuracy was **97.74 %**
   (train loss **0.0794**) while validation accuracy was **97.66 %** (validation loss **0.1685**) —
-  a train–validation accuracy gap of only **+0.09 pp** at that point. By the final epoch (15),
-  training accuracy had risen to **98.21 %** and train loss had dropped to **0.0631**, whereas
-  validation accuracy fell to **96.20 %** and validation loss rose to **0.2069** (a final
-  train–validation gap of **+2.01 pp**). The validation loss was lowest at epoch 12 and then
-  increased, with large epoch-to-epoch spikes (e.g. 0.458 at epoch 10, 0.500 at epoch 13), even
-  though training loss kept decreasing. This divergence — falling train loss while validation loss
-  rises and becomes unstable — is the expected sign of **overfitting** in the deliberately
-  unregularised baseline.
+  a train–validation accuracy gap of only **+0.09 pp** at that point. The resumed epochs (16–17)
+  confirmed the instability: training accuracy climbed to **98.51 %** and train loss fell to
+  **0.0456** at epoch 17, while validation accuracy dropped to **92.89 %** and validation loss
+  rose to **0.3667** (a final train–validation gap of **+5.63 pp**). Validation loss was lowest at
+  epoch 12 and then increased, with large epoch-to-epoch spikes (e.g. 0.458 at epoch 10, 0.500 at
+  epoch 13, 0.367 at epoch 17), even though training loss kept decreasing. This divergence —
+  falling train loss while validation loss rises and becomes unstable — is the expected sign of
+  **overfitting** in the deliberately unregularised baseline.
 * **Signs of overfitting.** The baseline has no data augmentation, dropout, BatchNorm or weight
-  decay by design. Training accuracy continues climbing toward 98 % and training loss keeps
+  decay by design. Training accuracy continues climbing toward 98.5 % and training loss keeps
   falling, while validation loss stops improving at epoch 12 and the train–validation gap widens
-  from **+0.09 pp** at epoch 12 to **+2.01 pp** at epoch 15. Validation loss is also much noisier
-  than training loss (spikes at epochs 10 and 13), showing that the unnormalised network's
-  confidence on unseen images is fragile.
+  from **+0.09 pp** at epoch 12 to **+5.63 pp** at epoch 17. Validation loss is also much noisier
+  than training loss (spikes at epochs 10, 13 and 17), showing that the unnormalised network's
+  confidence on unseen images is fragile. The unified early-stopping rule stopped training at
+  epoch 17 and restored the epoch-12 checkpoint.
 * **Validation vs test behaviour.** The best-validation checkpoint (epoch 12) reached **84.70 %**
   test accuracy (test loss **1.2223**), compared with **97.66 %** best validation accuracy
   (validation loss 0.1685). This is a **12.96 pp** validation-to-test drop and roughly a 7.3× higher
   loss on test. Sampling noise on 3,500/4,000 images is only around ±0.5–0.6 pp, so this gap is far
   larger than chance. It reflects a combination of (i) validation-selection optimism — the best
-  epoch is the maximum over 15 evaluations on the same validation set — (ii) the test split being
+  epoch is the maximum over 17 evaluations on the same validation set — (ii) the test split being
   different/harder, and (iii) overconfident errors of the overfitting baseline. The test number is
   the honest estimate of generalisation.
 * **Why this baseline matters.** The isolated high validation score does not translate into test
@@ -532,10 +534,11 @@ flag) are saved in `outputs/phase2/test_predictions.csv`.
 # Phase 3 — Model improvement & hyperparameter tuning (20 points)
 
 The Phase 2 baseline deliberately omitted all regularisation and overfit: its validation loss
-started rising after epoch 12, and its best-validation checkpoint reached only 84.70 % test
-accuracy (with 1.2223 test loss) despite 97.66 % validation accuracy. Phase 3 improves the model
-with **BatchNorm**, **Dropout**, **training-only data augmentation**, **weight decay** and longer
-training with **best-checkpoint restoration / early stopping**, then performs a **mandatory
+started rising after epoch 12, validation accuracy fell to 92.89 % by epoch 17, and its
+best-validation checkpoint reached only 84.70 % test accuracy (with 1.2223 test loss) despite
+97.66 % validation accuracy. Phase 3 improves the model with **BatchNorm**, **Dropout**,
+**training-only data augmentation**, **weight decay** and training under the **same unified
+max-100-epoch + early-stopping policy as Phase 2**, then performs a **mandatory
 hyperparameter-tuning comparison of six configurations** (E1–E6). Every experiment is trained on
 the training split and evaluated on the validation split; the best validation checkpoint (highest
 `val_acc`, ties broken by lower `val_loss`) is selected, and the winning model is evaluated once on
@@ -567,7 +570,7 @@ scratch, no pretrained weights) and adds:
    feature vector. A new random mask is drawn on every training forward pass, and surviving
    activations are scaled by `1/(1−p) ≈ 1.43` (inverted dropout). At evaluation time dropout is
    the identity (nothing is dropped or scaled). Dropout has **no trainable parameters**. Setting
-   `dropout = 0.0` (experiment E2) removes all dropout layers.
+   `dropout = 0.0` (experiment E2, the validation-selected winner) removes all dropout layers.
 
 The BatchNorm parameter expansion is exact: the 7 BatchNorm layers have channel widths
 `32, 32, 64, 64, 128, 128, 256` = 704 channels in total, each with one `γ` and one `β`, giving
@@ -595,8 +598,8 @@ Per-layer architecture tables are saved for each experiment in
   augmentation for the training split only.
 * **Weight decay** `1e-4` in the optimizer (coupled L2 regularisation added to the update for both
   Adam and SGD) to penalise large weights. This is active in all six experiments.
-* **Longer training with best-checkpoint restoration / early stopping** instead of stopping after
-  the short 15-epoch Phase 2 budget (see the policy subsection below).
+* **Longer training with best-checkpoint restoration / early stopping** under the **same unified
+  max-100-epoch / early-stopping policy as Phase 2** (see the policy subsection below).
 * **Optimisers and base learning rates.** Adam maintains per-parameter first and second moment
   estimates `m` and `v` and uses an effective step size `lr · m̂ / (√v̂ + ε)`: the base `lr` is one
   global scalar, but Adam adapts the effective step per parameter and over time. SGD with momentum
@@ -640,31 +643,22 @@ validation loss**, and that checkpoint is restored before evaluating on test.
 **Early stopping (standard criterion).** Following Prechelt (1998), *Early Stopping — But When?*
 (and the standard Keras `EarlyStopping` / PyTorch Lightning `EarlyStopping` semantics), the
 project code applies one unified policy to **Phase 2 and all six Phase 3 experiments, including
-`E2_no_dropout`**:
-maximum **100 epochs** (`config.PHASE3_MAX_EPOCHS = 100` for Phase 3 and
-`config.PHASE2_MAX_EPOCHS = 100` for Phase 2), monitor **`val_acc`**, stop when
-`val_acc` has not improved by at least **`min_delta = 0.003`** (0.3 percentage points) for
-**`patience = 8`** consecutive epochs, and restore the best validation checkpoint. Phase 2 uses
-the exact same dictionary (`config.PHASE2_EARLY_STOPPING = dict(config.PHASE3_EARLY_STOPPING)`),
-so the baseline vs improved comparison is trained under identical rules. The thresholds
-are deliberately calibrated to be softer than a strict criterion so runs stop **before 100 epochs
-and near the saved epoch counts**: replaying the saved validation-accuracy curves with this rule
-would stop at approximately **E1 75 / E2 21 / E3 87 / E4 86 / E5 65 / E6 58** epochs (E6 would
-already stop at epoch 58 inside its saved 60-epoch history). E2 is not special-cased: its saved
-15-epoch checkpoint continues from epoch 15 under the same policy if training is resumed.
+`E2_no_dropout`**: maximum **100 epochs** (`config.PHASE3_MAX_EPOCHS = 100` for Phase 3 and
+`config.PHASE2_MAX_EPOCHS = 100` for Phase 2), monitor **`val_acc`**, stop when `val_acc` has not
+improved by at least **`min_delta = 0.003`** (0.3 percentage points) for **`patience = 8`**
+consecutive epochs relative to the last qualifying improvement, and restore the best validation
+checkpoint. Phase 2 uses the exact same dictionary
+(`config.PHASE2_EARLY_STOPPING = dict(config.PHASE3_EARLY_STOPPING)`), so the baseline vs
+improved comparison is trained under identical rules.
 
-**Saved snapshot note.** The six result histories in this report are the saved final snapshot
-under `outputs/phase3/` (also stored as `phase3_extended` on Colab/Drive). They were trained under
-earlier per-experiment budgets — **E1 70 / E2 15 / E3 80 / E4 80 / E5 60 / E6 60 epochs** — and
-all six are marked `stopped_early = false` in the snapshot metadata (the early-stopping rule had
-not triggered under those earlier budgets; E2 was the earlier 15-epoch pilot). The unified
-max-100 early-stopping policy above is the current code policy and is used when training/resuming
-(`RERUN_TRAINING = True` in the notebook); the default notebook mode (`RERUN_TRAINING = False`)
-loads the saved snapshot without retraining. No weights or test artifacts were retrained when the
-softer early-stopping thresholds were calibrated. Phase 2 uses the same policy
-(`PHASE2_MAX_EPOCHS = 100`, `PHASE2_EARLY_STOPPING = PHASE3_EARLY_STOPPING`); a legacy 15-epoch
-Phase 2 snapshot is detected by `artifacts.phase2_policy_is_current` and retrained/resumed under
-the unified policy by the notebook (an old 15-epoch checkpoint continues from epoch 15).
+**Final snapshot trained under this policy.** The saved Phase 3 snapshot is the completed run
+under the unified policy: every experiment stopped early before the 100-epoch maximum at
+**E1 87 / E2 31 / E3 93 / E4 93 / E5 58 / E6 51 epochs** (all six marked `stopped_early = true`,
+with `run_info.json` recording `early_stopping = {monitor: val_acc, min_delta: 0.003,
+patience: 8}`). No fixed per-experiment budgets from earlier snapshots remain. The Phase 2
+snapshot was likewise resumed/finished under this policy and early-stopped at epoch 17 (its best
+checkpoint remains epoch 12). This makes the Phase 2 vs Phase 3 and E1–E6 comparisons genuinely
+same-policy comparisons.
 
 ## Question B — Training and validation results
 
@@ -677,156 +671,167 @@ with the best epoch, saved epoch count, validation loss and test accuracy/loss f
 
 | Exp | Optimizer | LR | Batch | Dropout | Methods (all ImprovedCNN) | Saved epochs (best) | Best val acc | Best val loss | Test acc | Test loss |
 |---|---|---:|---:|---:|---|---:|---:|---:|---:|---:|
-| **E1** `E1_bn_drop0.3_aug_adam_1e-3` | Adam | 1e-3 | 32 | 0.3 | BatchNorm, Dropout 0.3, Augmentation, Weight decay 1e-4 | 70 (70) | 96.49 % | 0.1472 | **93.48 %** | **0.2603** |
-| **E2** `E2_no_dropout` | Adam | 1e-3 | 32 | 0.0 | BatchNorm, Augmentation, Weight decay 1e-4 | 15 (13) | 96.11 % | 0.1536 | 90.33 % | 0.3483 |
-| **E3** `E3_adam_lr3e-4` | Adam | 3e-4 | 32 | 0.3 | BatchNorm, Dropout 0.3, Augmentation, Weight decay 1e-4 | 80 (79) | 94.97 % | 0.1992 | 91.68 % | 0.3144 |
-| **E4** `E4_sgd_lr1e-2` | SGD (mom 0.9) | 1e-2 | 32 | 0.3 | BatchNorm, Dropout 0.3, Augmentation, Weight decay 1e-4 | 80 (78) | 94.80 % | 0.2064 | 92.03 % | 0.3024 |
-| **E5** `E5_batch64` | Adam | 1e-3 | 64 | 0.3 | BatchNorm, Dropout 0.3, Augmentation, Weight decay 1e-4 | 60 (58) | 95.77 % | 0.1483 | 92.18 % | 0.2823 |
-| **E6** `E6_no_augmentation` | Adam | 1e-3 | 32 | 0.3 | BatchNorm, Dropout 0.3, Weight decay 1e-4 | 60 (60) | **98.66 %** | **0.0672** | 93.20 % | 0.2726 |
+| **E1** `E1_bn_drop0.3_aug_adam_1e-3` | Adam | 1e-3 | 32 | 0.3 | BatchNorm, Dropout 0.3, Augmentation, Weight decay 1e-4 | 87 (86) | 97.20 % | 0.1213 | **94.62 %** | **0.2254** |
+| **E2** `E2_no_dropout` | Adam | 1e-3 | 32 | 0.0 | BatchNorm, Augmentation, Weight decay 1e-4 | 31 (23) | **99.23 %** | **0.0430** | 94.17 % | 0.2296 |
+| **E3** `E3_adam_lr3e-4` | Adam | 3e-4 | 32 | 0.3 | BatchNorm, Dropout 0.3, Augmentation, Weight decay 1e-4 | 93 (92) | 96.34 % | 0.1555 | 92.85 % | 0.2697 |
+| **E4** `E4_sgd_lr1e-2` | SGD (mom 0.9) | 1e-2 | 32 | 0.3 | BatchNorm, Dropout 0.3, Augmentation, Weight decay 1e-4 | 93 (90) | 96.14 % | 0.1525 | 93.10 % | 0.2651 |
+| **E5** `E5_batch64` | Adam | 1e-3 | 64 | 0.3 | BatchNorm, Dropout 0.3, Augmentation, Weight decay 1e-4 | 58 (56) | 95.20 % | 0.1945 | 92.25 % | 0.2974 |
+| **E6** `E6_no_augmentation` | Adam | 1e-3 | 32 | 0.3 | BatchNorm, Dropout 0.3, Weight decay 1e-4 | 51 (43) | 97.43 % | 0.1414 | 91.22 % | 0.3577 |
 
 Supporting training statistics (train accuracy at the best epoch, train–validation gap, and time):
 
 | Exp | Train acc at best | Best-epoch train–val gap | Final-epoch train–val gap (`train_val_gap`) | Training time |
 |---|---:|---:|---:|---:|
-| **E1** | 84.16 % | −12.33 pp | −12.33 pp | 7,276.26 s ≈ 2.02 h |
-| **E2** | 97.32 % | **+1.21 pp** | **+5.36 pp** | 1,390.85 s ≈ 0.39 h |
-| **E3** | 81.44 % | −13.53 pp | −12.45 pp | 7,685.04 s ≈ 2.13 h |
-| **E4** | 81.36 % | −13.44 pp | −13.25 pp | 7,535.81 s ≈ 2.09 h |
-| **E5** | 85.91 % | −9.86 pp | −13.33 pp | 5,718.09 s ≈ 1.59 h |
-| **E6** | 90.84 % | −7.81 pp | −7.81 pp | 4,328.47 s ≈ 1.20 h |
+| **E1** | 85.56 % | −11.64 pp | −10.91 pp | 9,073.15 s ≈ 2.52 h |
+| **E2** | 98.81 % | −0.41 pp | **+0.89 pp** | 2,970.70 s ≈ 0.83 h |
+| **E3** | 85.03 % | −11.31 pp | −10.77 pp | 8,930.85 s ≈ 2.48 h |
+| **E4** | 83.69 % | −12.46 pp | −11.83 pp | 8,767.33 s ≈ 2.44 h |
+| **E5** | 82.67 % | −12.53 pp | −11.80 pp | 5,441.71 s ≈ 1.51 h |
+| **E6** | 86.14 % | −11.29 pp | −8.94 pp | 3,459.89 s ≈ 0.96 h |
 
-**Selection by validation accuracy:** `E6_no_augmentation` has the best validation accuracy
-(**98.66 %**) and best validation loss (**0.0672**), so it is the Phase 3 winner and its best
-checkpoint (epoch 60) is evaluated on the test set (Question C). By the protocol, model selection
-uses validation only. It is worth noting that `E1` has the highest test accuracy (**93.48 %**) and
-lowest test loss (**0.2603**) in the saved grid; the difference between E1 and E6 on test is only
-0.28 pp (≈ 11 of 4,000 images) with one seed, so the validation–test disagreement is within noise
-and both models strongly beat the baseline.
+**Selection by validation accuracy:** `E2_no_dropout` has the best validation accuracy
+(**99.23 %**) and best validation loss (**0.0430**), so it is the Phase 3 winner and its best
+checkpoint (epoch 23) is evaluated on the test set (Question C). By the protocol, model selection
+uses validation only. It is worth noting that `E1` has the highest test accuracy (**94.62 %**) and
+lowest test loss (**0.2254**) in the grid; the difference between E1 and E2 on test is only
+0.45 pp (≈ 18 of 4,000 images) with one seed, so the validation–test disagreement is within noise
+and both models strongly beat the baseline. At the other extreme, `E6_no_augmentation` reaches
+97.43 % validation accuracy (second highest) but the **lowest** test accuracy (91.22 %) and
+highest test loss (0.3577), a 6.21 pp validation–test gap.
 
 ![Phase 3 — best validation accuracy of the six tuning experiments](../outputs/phase3/experiments_summary.png)
 
 ### Learning curves of the winning model
 
-The best experiment (E6) training/validation loss and accuracy curves are shown below
+The best experiment (E2) training/validation loss and accuracy curves are shown below
 (`outputs/phase3/training_curves.png`; each individual experiment's curves are saved under
 `outputs/phase3/experiments/<name>/training_curves.png`):
 
-![Phase 3 final model (E6_no_augmentation) — training and validation curves](../outputs/phase3/training_curves.png)
+![Phase 3 final model (E2_no_dropout) — training and validation curves](../outputs/phase3/training_curves.png)
 
-The training set was evaluated in `model.train()` mode (dropout active), while validation was
-evaluated in `model.eval()` mode (dropout off); E6 has augmentation off, so its negative
-train–validation accuracy gap (−7.81 pp) is due to dropout being active during the training
-measurement. Both train and validation loss keep improving through epoch 60, reaching 0.0672
-validation loss and 98.66 % validation accuracy at epoch 60.
+The training set was evaluated in `model.train()` mode with **training augmentation active**
+(E2 has no dropout layers), while validation was evaluated in `model.eval()` mode on clean images;
+this explains the slightly negative best-epoch train–validation gap (−0.41 pp). Both train and
+validation loss improve sharply through the early epochs, reaching their best values at epoch 23
+(validation loss **0.0430**, validation accuracy **99.23 %**, training accuracy 98.81 %). After
+epoch 23 validation performance drifts down (final epoch 31: validation accuracy 98.03 %,
+validation loss 0.0758, training accuracy 98.92 %; final gap +0.89 pp), so early stopping stopped
+the run at epoch 31 and restored the epoch-23 checkpoint.
 
 ### What each experiment shows
 
-* **E2 (no dropout) — fast early learner, but overfits.** E2 learns fastest in the first 15 epochs
-  and wins an early screening (val 96.11 % at epoch 13), reaching 97.32 % training accuracy at
-  that epoch (a **+1.21 pp** train–validation gap — the only positive best-epoch gap in the grid).
-  After epoch 13 it degrades: by epoch 15 validation accuracy falls to **92.60 %**, validation
-  loss rises from 0.1536 to **0.2483**, and training accuracy climbs to **97.96 %** (final
-  train–validation gap **+5.36 pp**). Its selected epoch-13 checkpoint reaches only **90.33 %**
-  test accuracy with **0.3483** test loss — the lowest test accuracy and highest test loss of the
-  six. This is direct evidence that dropout helps control overfitting; the comparison is not
-  perfectly epoch-matched in the saved snapshot because E2 comes from the earlier 15-epoch pilot
-  (with the unified policy it resumes from epoch 15 under the same rule as the others).
-* **E1 (reference: BatchNorm + Dropout 0.3 + augmentation + weight decay) — slow due to strong
-  regularisation, best test accuracy.** At its best epoch (70, also the last saved epoch) it
-  reaches **96.49 %** validation accuracy, 0.1472 validation loss, **93.48 %** test accuracy and
-  **0.2603** test loss (macro F1 93.51 %, macro AUC 0.9989, top-5 98.50 %). Its training accuracy
-  at that epoch is only 84.16 % versus 96.49 % validation (gap −12.33 pp), which is expected: the
-  training measurement runs with dropout active and augmented images, whereas validation runs on
-  clean images with dropout disabled. It was still improving at epoch 70.
-* **E3 (Adam, lr 3e-4) — slower convergence; earlier poor score was under-training.** At 15
-  epochs E3 was at only 43.89 % validation accuracy; after 80 epochs it reaches **94.97 %**
-  validation accuracy at epoch 79 (best val loss 0.1992) and **91.68 %** test accuracy (test loss
-  0.3144, macro F1 91.68 %, AUC 0.9984). It still trails E1 (96.49 % val / 93.48 % test) after
-  more epochs: a 3.3× smaller base learning rate makes progress slower, so within this budget it
-  is under-trained rather than worse in capacity. Its final-epoch train–validation gap is −12.45 pp
+* **E2 (no dropout) — validation winner and fastest run.** Removing dropout learns fastest and
+  reaches the best validation score in the grid: **99.23 %** validation accuracy and **0.0430**
+  validation loss at epoch 23, with **94.17 %** test accuracy, **0.2296** test loss, macro F1
+  **94.24 %**, macro AUC **0.9989** and top-5 **98.42 %**. It is also by far the cheapest model
+  (31 epochs, ≈ 0.83 h). At its best epoch the train–validation gap is −0.41 pp (augmentation
+  active during training); it is the only run whose final-epoch gap turns positive (+0.89 pp) and
+  its validation accuracy/loss degrade after epoch 23, so best-checkpoint restoration/early
+  stopping matters. Its test accuracy is only 0.45 pp below E1.
+* **E1 (reference: BatchNorm + Dropout 0.3 + augmentation + weight decay) — strongest test
+  accuracy.** At its best epoch (86, run stopped at 87) it reaches **97.20 %** validation accuracy,
+  0.1213 validation loss, **94.62 %** test accuracy and **0.2254** test loss (macro F1 94.62 %,
+  macro AUC 0.9991, top-5 98.60 %) — the best test accuracy and test loss of all six. Its training
+  accuracy at that epoch is only 85.56 % versus 97.20 % validation (gap −11.64 pp), expected
+  because dropout and augmentation are active during the training measurement but disabled on the
+  clean validation set. The stronger regularisation makes it much slower (87 epochs, ≈ 2.52 h)
+  and lowers its validation peak compared with E2.
+* **E3 (Adam, lr 3e-4) — slower convergence, below the reference.** It reaches **96.34 %**
+  validation accuracy at epoch 92 (run stopped at 93; best val loss 0.1555) and **92.85 %** test
+  accuracy (test loss 0.2697, macro F1 92.87 %, AUC 0.9987, top-5 98.48 %). The 3.3× smaller base
+  learning rate makes progress slower; even after 93 epochs it trails E1 (97.20 % val / 94.62 %
+  test) and E2 (99.23 % val / 94.17 % test). Its final-epoch train–validation gap is −10.77 pp
   (dropout/augmentation active).
-* **E4 (SGD, lr 1e-2, momentum 0.9) — slower and roughly E3-level; confounded with learning
-  rate.** 31.29 % validation accuracy at epoch 15 → **94.80 %** at epoch 78 after 80 epochs, with
-  **92.03 %** test accuracy (test loss 0.3024, macro F1 92.01 %, AUC 0.9986). Because E4 changes
-  both the optimizer and the learning rate relative to E1, the fair conclusion is that SGD with
-  momentum and this learning rate needs many more epochs to catch up, not that SGD is inherently
-  worse than Adam. Its final-epoch train–validation gap is −13.25 pp.
-* **E5 (batch 64) — works with more epochs, slightly below E1.** 64.23 % validation accuracy at
-  epoch 15 → **95.77 %** at epoch 58 (val loss 0.1483) and **92.18 %** test accuracy (test loss
-  0.2823, macro F1 92.19 %, AUC 0.9987). Doubling the batch size halves the number of optimizer
-  updates per epoch, so learning is slower early; validation also wobbles late (95.77 % at epoch 58
-  → 95.09 % at epoch 60, the end of its saved 60-epoch history). It is reasonably close to E1 but
-  slightly below it on both validation and test. Final-epoch train–validation gap −13.33 pp.
-* **E6 (no augmentation) — validation winner; marginally behind E1 on test.** With augmentation
-  removed but dropout still active (p=0.3), E6 reaches **98.66 %** validation accuracy, **0.0672**
-  validation loss, **93.20 %** test accuracy and **0.2726** test loss (macro F1 93.21 %, macro AUC
-  0.9987, top-5 97.85 %) at epoch 60. It is the cheapest long run (~1.20 h) and has a negative
-  train–validation gap (−7.81 pp) due to dropout. The validation set prefers the unaugmented
-  training distribution (clean images, like validation/test), while test performance is
-  essentially tied with E1 (0.28 pp lower for E6). This is a useful nuance: augmentation helps
-  slightly on the clean test distribution, but removing it did not cause overfitting here because
-  dropout and weight decay still regularise the model.
+* **E4 (SGD, lr 1e-2, momentum 0.9) — competitive with E3; confounded with learning rate.** It
+  reaches **96.14 %** validation accuracy at epoch 90 (run stopped at 93; best val loss 0.1525)
+  and **93.10 %** test accuracy (test loss 0.2651, macro F1 93.12 %, AUC 0.9988, top-5 98.62 %).
+  That is slightly better than E3 on test and slightly lower on validation, still below E1/E2.
+  Because E4 changes both the optimizer and the learning rate relative to E1, the fair conclusion
+  is that SGD with momentum and this learning rate catches up with the lower-Adam-LR run but does
+  not beat the reference, not that SGD is inherently worse than Adam. Its final-epoch
+  train–validation gap is −11.83 pp.
+* **E5 (batch 64) — lowest validation score.** It reaches **95.20 %** validation accuracy at epoch
+  56 (run stopped at 58; val loss 0.1945) and **92.25 %** test accuracy (test loss 0.2974, macro
+  F1 92.26 %, AUC 0.9986, top-5 98.20 %). Doubling the batch size halves the number of optimizer
+  updates per epoch, so learning is slower; it finishes as the weakest run on validation. Final
+  train–validation gap −11.80 pp.
+* **E6 (no augmentation) — validation looks good, test is worst.** With augmentation removed but
+  dropout still active (p=0.3), E6 reaches **97.43 %** validation accuracy and **0.1414**
+  validation loss at epoch 43 (run stopped at 51), but only **91.22 %** test accuracy with
+  **0.3577** test loss (macro F1 91.26 %, macro AUC 0.9979, top-5 97.58 %) — the lowest test
+  accuracy and highest test loss of all six. Its validation–test gap is 6.21 pp and its
+  final-epoch train–validation gap is −8.94 pp. This is an important reanalysis point: the
+  validation split alone preferred the unaugmented training distribution, while test performance
+  clearly degraded without augmentation.
 
 ### Comparison with the Phase 2 baseline and what helped
 
 | Model | Best epoch | Best val acc | Best val loss | Test loss | Test acc | Precision (macro) | Recall (macro) | F1 (macro) | AUC (macro OvR) | AUC (micro OvR) | Top-5 acc | Trainable params |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **BaselineCNN (Phase 2)** | 12 | 97.66 % | 0.1685 | 1.2223 | 84.70 % | 86.18 % | 84.70 % | 84.92 % | 0.9918 | 0.9915 | 94.00 % | 595,026 |
-| **ImprovedCNN (Phase 3 winner: E6)** | 60 | **98.66 %** | **0.0672** | **0.2726** | **93.20 %** | **93.39 %** | **93.20 %** | **93.21 %** | **0.9987** | **0.9988** | **97.85 %** | 596,434 |
+| **ImprovedCNN (Phase 3 winner: E2)** | 23 | **99.23 %** | **0.0430** | **0.2296** | **94.17 %** | **94.58 %** | **94.18 %** | **94.24 %** | **0.9989** | **0.9989** | **98.42 %** | 596,434 |
 
 **Improvements of the selected Phase 3 model over Phase 2:**
 
-* **Test accuracy:** 84.70 % → **93.20 %** = **+8.50 pp** (≈ 340 more correctly classified images
+* **Test accuracy:** 84.70 % → **94.17 %** = **+9.47 pp** (≈ 379 more correctly classified images
   out of 4,000).
-* **Macro F1:** 84.92 % → **93.21 %** = **+8.29 pp**.
-* **Macro AUC:** 0.9918 → **0.9987** = **+0.0069**; micro AUC 0.9915 → 0.9988.
-* **Top-5 accuracy:** 94.00 % → **97.85 %** = **+3.85 pp**.
-* **Test loss:** 1.2223 → **0.2726** (≈ 78 % lower); **validation loss:** 0.1685 → **0.0672**
-  (≈ 60 % lower); **validation accuracy:** 97.66 % → **98.66 %** (+1.00 pp).
-* **Validation–test gap:** 12.96 pp → **5.46 pp** (reduced by 7.50 pp).
-* All six Phase 3 configurations beat the baseline on **test accuracy** (90.33–93.48 % vs
-  84.70 %, gains of +5.63 to +8.78 pp). Five of the six have lower validation accuracy than the
-  baseline's optimistic 97.66 % peak, which again shows how noisy/optimistic the validation
-  maximum is; E6 improves both validation and test.
+* **Macro F1:** 84.92 % → **94.24 %** = **+9.32 pp**.
+* **Macro AUC:** 0.9918 → **0.9989** = **+0.0071**; micro AUC 0.9915 → 0.9989.
+* **Top-5 accuracy:** 94.00 % → **98.42 %** = **+4.42 pp**.
+* **Test loss:** 1.2223 → **0.2296** (≈ 81 % lower); **validation loss:** 0.1685 → 0.0430
+  (≈ 74 % lower); **validation accuracy:** 97.66 % → 99.23 % (+1.57 pp).
+* **Validation–test gap:** 12.96 pp → **5.06 pp** (reduced by 7.90 pp).
+* All six Phase 3 configurations beat the baseline on **test accuracy** (91.22–94.62 % vs
+  84.70 %, gains of +6.52 to +9.92 pp) and have lower test loss (0.2254–0.3577 vs 1.2223). Only
+  E2 exceeds the baseline's optimistic 97.66 % validation peak (E2 99.23 %; E6 97.43 %, E1
+  97.20 %, E3 96.34 %, E4 96.14 %, E5 95.20 % are below it), and five of six also have lower
+  validation loss than the baseline (all except E5 at 0.1945 vs 0.1685).
 
 **What helped and how overfitting changed:**
 
 * **Regularisation and augmentation.** The baseline had no regularisation; its validation loss
   became unstable and rose after epoch 12, and its best checkpoint lost 12.96 pp on test. The
   improved models add BatchNorm, dropout 0.3 (except E2), training-only augmentation (except E6)
-  and weight decay 1e-4. Five of the six experiments show **negative train–validation gaps**
-  because dropout and augmentation make the training measurement harder than the clean validation
-  measurement; more importantly, their test accuracies are 5.6–8.8 pp higher and their test
-  losses are much lower than the baseline (0.26–0.35 vs 1.2223). The best models (E6, E1, E5 and
-  E2) also have lower validation loss than the baseline (0.0672–0.1536 vs 0.1685).
-* **Dropout specifically.** E2 (`dropout = 0`) is the only experiment with a positive
-  train–validation gap (+1.21 pp at best epoch, +5.36 pp at the final epoch), validation degrades
-  after epoch 13, and it has the worst Phase 3 test performance (90.33 %). Comparing E2 with E1
-  (dropout 0.3) supports dropout as an effective regulariser; the epoch-budget caveat is noted
-  above.
-* **Augmentation.** Comparing E6 (off) with E1 (on): E6 has much higher validation accuracy/lower
-  validation loss, while E1 is marginally better on test (93.48 % vs 93.20 %) and test loss
-  (0.2603 vs 0.2726); the difference is within single-seed noise. Augmentation likely helped
-  slightly on the clean test distribution, while dropout/weight decay preserved generalisation
-  even without it.
-* **Longer training + best-checkpoint restoration.** The 15-epoch screening was misleading:
-  E3/E4/E5 were at only 31–64 % validation accuracy after 15 epochs and rose to 94.8–95.8 % with
-  60–80 epochs. The 15-epoch ranking mostly measured convergence speed, not final quality. E2's
-  rise to 96.11 % at epoch 13 followed by a fall to 92.60 % at epoch 15 shows why saving and
-  restoring the best validation checkpoint (and early stopping on `val_acc`) matters.
+  and weight decay 1e-4. Every experiment's test accuracy is 6.5–9.9 pp higher than the baseline
+  and every test loss is far lower (0.2254–0.3577 vs 1.2223). Their best-epoch train–validation
+  gaps are all slightly negative (from −0.41 pp for E2 to −12.53 pp for E5) because dropout and/or
+  augmentation make the training measurement harder than the clean validation measurement.
+* **Dropout specifically.** Under the unified policy, the dropout ablation `E2_no_dropout` is the
+  **validation winner** (99.23 % / 0.0430) and has the second-highest test accuracy (94.17 %,
+  0.2296 test loss). Its otherwise-identical counterpart `E1` (dropout 0.3) achieves the best test
+  accuracy (94.62 %) and test loss (0.2254) but a lower validation peak (97.20 %), takes ~3× as
+  many epochs (87 vs 31) and ~3× the training time. Thus dropout gives a small test gain here
+  (0.45 pp, ≈ 18 images, within single-seed noise) at the cost of slower convergence, and this
+  grid does **not** show dropout to be necessary for generalisation on Public Figures; unlike the
+  earlier fixed-budget snapshot, E2 no longer collapses after an early peak. E2 still shows mild
+  late overfitting (validation falls to 98.03 % / loss 0.0758 by epoch 31) and best-checkpoint
+  restoration is what preserves its 99.23 % peak.
+* **Augmentation.** Comparing E6 (off) with E1 (on) and E2 (on): E6 reaches 97.43 % validation
+  accuracy (slightly above E1's 97.20 %), yet its test accuracy is only 91.22 % (vs 94.62 % for
+  E1 and 94.17 % for E2) and its test loss is much worse (0.3577 vs 0.2254 / 0.2296). This is the
+  clearest augmentation effect in the retrained grid: validation without augmentation is
+  optimistic, while augmentation substantially improves test generalisation (E1/E2 are the top
+  two test models).
+* **Longer training + best-checkpoint restoration.** Under the unified max-100 early-stopping
+  policy, actual stopping epochs ranged from 31 (E2) to 93 (E3/E4). The slower convergers E3/E4
+  needed 90+ epochs to reach ~96 % validation accuracy; E2 peaked at epoch 23 and was restored
+  from that checkpoint after 8 non-improving epochs; E6 peaked at epoch 43 and stopped at 51.
+  The Phase 2 baseline similarly peaked at epoch 12 and was restored after early stopping at
+  epoch 17, when its validation accuracy had fallen to 92.89 %. Saving and restoring the best
+  validation checkpoint is therefore essential for every run.
 * **What this grid cannot attribute.** BatchNorm and weight decay are identical in all six
   experiments and were never individually ablated, so their separate contributions are not
   measured here (both are standard stabilising/regularising choices and the whole improved recipe
   is far better than the unregularised baseline). Only one seed was used, so small differences
-  (E1 vs E6 on test, E3 vs E4) are within run-to-run noise. The saved histories used earlier
-  per-experiment budgets (70/15/80/80/60/60), not an identical epoch budget for every run, and E4
-  changes both optimizer and learning rate; the comparisons above are interpreted with these
-  limitations in mind.
+  (E1 vs E2 on test: 0.45 pp; E3 vs E4: 0.25 pp) are within run-to-run noise. All six runs used
+  the same max-100 early-stopping policy, but early stopping makes their actual training lengths
+  differ; E4 changes both optimizer and learning rate; the comparisons above are interpreted with
+  these limitations in mind.
 
 ## Question C — Evaluation of the final Phase 3 model on the test set
 
-Model selection by validation accuracy chose **`E6_no_augmentation`** (best validation accuracy
-98.66 %, validation loss 0.0672, epoch 60). Its best checkpoint is restored and evaluated on the
+Model selection by validation accuracy chose **`E2_no_dropout`** (best validation accuracy
+99.23 %, validation loss 0.0430, epoch 23). Its best checkpoint is restored and evaluated on the
 same untouched **4,000-image Public Figures test split** (80 images per class); predictions are
 the arg-max of the softmax probabilities.
 
@@ -834,26 +839,27 @@ the arg-max of the softmax probabilities.
 
 | Metric | Value (from `outputs/phase3/metrics.csv`) |
 |---|---:|
-| Test loss | **0.2726** |
-| Accuracy | **93.20 %** (0.9320) |
-| Precision (macro) | 93.39 % (0.9339) |
-| Recall (macro) | 93.20 % (0.9320) |
-| F1-score (macro) | 93.21 % (0.9321) |
-| AUC — one-vs-rest (macro) | **99.87 %** (0.9987) |
-| AUC — one-vs-rest (micro) | 99.88 % (0.9988) |
-| Top-5 accuracy | **97.85 %** (0.9785) |
-| Precision (weighted) | 93.39 % (0.9339) |
-| Recall (weighted) | 93.20 % (0.9320) |
-| F1-score (weighted) | 93.21 % (0.9321) |
+| Test loss | **0.2296** |
+| Accuracy | **94.17 %** (0.9418) |
+| Precision (macro) | 94.58 % (0.9458) |
+| Recall (macro) | 94.18 % (0.9418) |
+| F1-score (macro) | 94.24 % (0.9424) |
+| AUC — one-vs-rest (macro) | **99.89 %** (0.9989) |
+| AUC — one-vs-rest (micro) | 99.89 % (0.9989) |
+| Top-5 accuracy | **98.42 %** (0.9842) |
+| Precision (weighted) | 94.58 % (0.9458) |
+| Recall (weighted) | 94.18 % (0.9418) |
+| F1-score (weighted) | 94.24 % (0.9424) |
 
 Per-class metrics are saved in `outputs/phase3/per_class_metrics.csv`. The best classes by F1 are
-**Simon Cowell** (98.77 %, recall 100 %) and **Mel Gibson** (98.77 %, recall 100 %), followed by
-Will Smith (97.56 %), Lucy Liu (97.50 %), Barack Obama (97.47 %) and Morgan Freeman (97.47 %).
-The worst classes by F1 are **Lindsay Lohan** (80.75 %, precision 80.25 %, recall 81.25 %),
-**Jennifer Lopez** (83.83 %, precision 80.46 %, recall 87.50 %) and **Jessica Simpson**
-(86.75 %, precision 83.72 %, recall 90.00 %). Lindsay Lohan's F1 improved from 62.75 % in Phase 2
-to 80.75 % in Phase 3, although she remains the hardest class; her precision/recall are now much
-more balanced.
+**Simon Cowell** (F1 100 %, precision/recall 100 %) and **Mel Gibson** (F1 100 %, 100 %), followed
+by Lucy Liu and Hugh Laurie (98.75 %), Daniel Craig and David Duchovny (98.73 %), Will Smith
+(98.16 %) and Oprah Winfrey (98.11 %). The worst classes by F1 are **Jodie Foster** (80.63 %,
+precision 69.37 %, recall 96.25 %), **Lindsay Lohan** (87.21 %, precision 81.52 %, recall 93.75 %)
+and **Miley Cyrus** (87.36 %, precision 80.85 %, recall 95.00 %), followed by Victoria Beckham
+(88.11 %, recall 78.75 %) and Jennifer Lopez (89.87 %). Lindsay Lohan's F1 improved from 62.75 %
+in Phase 2 to 87.21 % in Phase 3, but Jodie Foster is now the lowest-F1 class: she has very high
+recall and low precision, meaning she attracts many other identities.
 
 ### Confusion matrix
 
@@ -865,22 +871,25 @@ Raw counts and row-normalised values are in `outputs/phase3/confusion_matrix.csv
 
 | True class | Predicted class | Count |
 |---|---|---:|
-| Halle Berry | Jennifer Lopez | 6 |
-| Miley Cyrus | Lindsay Lohan | 5 |
-| Lindsay Lohan | Jennifer Aniston | 5 |
-| Sharon Stone | Nicole Kidman | 4 |
-| Renee Zellweger | Nicole Kidman | 4 |
+| Halle Berry | Jennifer Aniston | 5 |
+| Sharon Stone | Jodie Foster | 4 |
+| Gwyneth Paltrow | Jodie Foster | 4 |
+| Jennifer Aniston | Jodie Foster | 3 |
+| Meryl Streep | Katherine Heigl | 3 |
 
-Compared with the baseline, the largest error cell dropped from 9 images to 6, the errors are more
-spread out, and Lindsay Lohan is no longer the dominant attractor.
+Three further pairs also occur 3 times (Sharon Stone → Lindsay Lohan, Julia Roberts → Katherine
+Heigl and Meryl Streep → Jodie Foster). Compared with the baseline, the largest error cell dropped
+from 9 images to 5, the errors are more spread out, and Lindsay Lohan is no longer the dominant
+attractor — Jodie Foster now is.
 
 ### ROC curves
 
 ![Phase 3 final model — test ROC curves (one-vs-rest)](../outputs/phase3/roc_curves.png)
 
-Macro-average AUC = **0.9987**; micro-average AUC = **0.9988**. The classes with the lowest
-one-vs-rest AUC are **Halle Berry** (0.9934), **Renee Zellweger** (0.9939) and **Lindsay Lohan**
-(0.9955). Even the lowest class AUC is now above the baseline's lowest (Halle Berry 0.9664).
+Macro-average AUC = **0.9989**; micro-average AUC = **0.9989**. The classes with the lowest
+one-vs-rest AUC are **John Travolta** (0.9939), **Halle Berry** (0.9946), **Hugh Grant** (0.9951)
+and **Cristiano Ronaldo** (0.9953). Even the lowest class AUC is well above the baseline's lowest
+(Halle Berry 0.9664).
 
 ### Sample test images with true vs predicted labels
 
@@ -901,51 +910,50 @@ cell (rebuilding it from `test_predictions.csv` if the snapshot predates this fi
 
 ### Analysis — evaluation behaviour and most confused classes
 
-* **Overall behaviour.** The final model reaches **93.20 %** test accuracy, macro precision
-  **93.39 %**, macro recall **93.20 %**, macro F1 **93.21 %**, macro AUC **0.9987** and top-5
-  accuracy **97.85 %** (test loss **0.2726**). Compared with its 98.66 % best validation accuracy,
-  the **5.46 pp** validation–test gap is much smaller than the baseline's 12.96 pp gap, though it
+* **Overall behaviour.** The final model reaches **94.17 %** test accuracy, macro precision
+  **94.58 %**, macro recall **94.18 %**, macro F1 **94.24 %**, macro AUC **0.9989** and top-5
+  accuracy **98.42 %** (test loss **0.2296**). Compared with its 99.23 % best validation accuracy,
+  the **5.06 pp** validation–test gap is much smaller than the baseline's 12.96 pp gap, though it
   is still partly due to selecting the best epoch on the same 3,500-image validation set. The test
   set was never used to choose the model; its 4,000-image result is the honest generalisation
-  estimate. Against Phase 2, the final model improves test accuracy by +8.50 pp, macro F1 by
-  +8.29 pp, top-5 accuracy by +3.85 pp and macro AUC by +0.0069, while cutting test loss from
-  1.2223 to 0.2726.
-* **Most confused classes.** The largest confusion cells are **Halle Berry → Jennifer Lopez** (6
-  images), **Miley Cyrus → Lindsay Lohan** (5), **Lindsay Lohan → Jennifer Aniston** (5),
-  **Sharon Stone → Nicole Kidman** (4) and **Renee Zellweger → Nicole Kidman** (4). The lowest
-  recall classes are **Lindsay Lohan** (81.25 %), **Halle Berry** (82.50 %) and **Jessica Alba**
-  (85.00 %); the lowest F1 classes are Lindsay Lohan (80.75 %), Jennifer Lopez (83.83 %) and
-  Jessica Simpson (86.75 %). Errors are concentrated among visually similar female identities,
-  consistent with the Phase 1 observation that hairstyle, age/gender presentation and face shape
-  are the main cues and several identities look alike; the improved optimisation and regularisation
-  reduce but do not eliminate these lookalike confusions. Some
-  classes show asymmetric precision/recall, e.g. Nicole Kidman has very high recall (98.75 %) but
-  lower precision (84.04 %), meaning she attracts other identities; Simon Cowell and Mel Gibson
-  have 100 % recall with 97.56 % precision.
-* **ROC-AUC and top-5.** Macro AUC (0.9987) is again much higher than top-1 accuracy (93.20 %)
+  estimate. Against Phase 2, the final model improves test accuracy by +9.47 pp, macro F1 by
+  +9.32 pp, top-5 accuracy by +4.42 pp and macro AUC by +0.0071, while cutting test loss from
+  1.2223 to 0.2296.
+* **Most confused classes.** The largest confusion cells are **Halle Berry → Jennifer Aniston**
+  (5 images), **Sharon Stone → Jodie Foster** (4), **Gwyneth Paltrow → Jodie Foster** (4),
+  **Jennifer Aniston → Jodie Foster** (3), **Meryl Streep → Katherine Heigl** (3), plus three more
+  pairs at 3. The lowest recall classes are **Victoria Beckham** (78.75 %), **Halle Berry**
+  (83.75 %) and **Meryl Streep** (86.25 %); the lowest F1 classes are Jodie Foster (80.63 %),
+  Lindsay Lohan (87.21 %) and Miley Cyrus (87.36 %). Jodie Foster has high recall (96.25 %) but
+  very low precision (69.37 %), acting as a strong attractor; Victoria Beckham has perfect
+  precision (100 %) but low recall (78.75 %). Errors are concentrated among visually similar
+  identities, consistent with the Phase 1 observation that hairstyle, age/gender presentation and
+  face shape are the main cues; the improved optimisation and regularisation reduce but do not
+  eliminate these lookalike confusions.
+* **ROC-AUC and top-5.** Macro AUC (0.9989) is again much higher than top-1 accuracy (94.17 %)
   because one-vs-rest AUC measures ranking of each class against the other 49 classes over all
   thresholds, not whether the true class is the single arg-max. Confusions are typically swaps
   between two lookalikes while the true identity still ranks above the remaining 48 classes; hence
-  AUC stays near 1 and top-5 accuracy is 97.85 %. It does not contradict the 6.8 % top-1 error
+  AUC stays near 1 and top-5 accuracy is 98.42 %. It does not contradict the 5.8 % top-1 error
   rate — it shows that when the model errs, its second choice is often another visually similar
   celebrity rather than a random class. The same 4,000-image test set is used here for the final
   model and for the Phase 2 baseline in the comparison above.
 * **Comparison with Phase 2 error patterns.** The baseline's top confusions were Sharon Stone /
-  Miley Cyrus (9 images each) and Eva Mendes (8) → Lindsay Lohan, and its worst F1 was Lindsay Lohan
-  (62.75 %). In Phase 3 the largest cell is 6 images and Lindsay Lohan's F1 is 80.75 %. The
-  improved model also raises macro AUC from 0.9918 to 0.9987 and top-5 accuracy from 94.00 % to
-  97.85 %, showing better ordering of the correct identity even when the top-1 prediction is a
-  lookalike. Because E1 and E6 differ by only 0.28 pp on test (≈11 images) with one seed,
-  E1's slightly higher test accuracy should not be over-interpreted; the validation-selected E6
-  is the model reported as the final Phase 3 model per the protocol.
+  Miley Cyrus (9 images each) and Eva Mendes (8) → Lindsay Lohan, and its worst F1 was Lindsay
+  Lohan (62.75 %). In Phase 3 E2 the largest cell is 5 images and Lindsay Lohan's F1 is 87.21 %.
+  The improved model also raises macro AUC from 0.9918 to 0.9989 and top-5 accuracy from 94.00 %
+  to 98.42 %, showing better ordering of the correct identity even when the top-1 prediction is a
+  lookalike. Because E1 and E2 differ by only 0.45 pp on test (≈ 18 images) with one seed, E1's
+  slightly higher test accuracy should not be over-interpreted; the validation-selected E2 is the
+  model reported as the final Phase 3 model per the protocol.
 
 ---
 
 # Phase 4 — Model interpretation (10 points)
 
 This phase interprets the **saved best Phase 3 model** (`ImprovedCNN`, experiment
-`E6_no_augmentation`, 596,434 trainable parameters, best epoch 60, validation accuracy 98.66 %,
-test accuracy 93.20 %) **without retraining and without modifying its weights**.
+`E2_no_dropout`, 596,434 trainable parameters, best epoch 23, validation accuracy 99.23 %,
+test accuracy 94.17 %) **without retraining and without modifying its weights**.
 `src.phase4.run_phase4` loads `outputs/phase3/best_model.pt`, runs the model in evaluation mode
 and writes all interpretation results to `outputs/phase4/`:
 
@@ -962,6 +970,11 @@ and writes all interpretation results to `outputs/phase4/`:
   as the second attribution method and lets us measure how well two independent explanation
   methods agree (`attribution_summary.csv`).
 
+Because the source model is `E2_no_dropout`, its backbone contains no dropout modules, so the
+module indices are those recorded in `outputs/phase4/run_info.json` and
+`outputs/phase3/architecture.txt` (`features.0, 3, 7, 10, 14, 17, 21` convolutions; ReLUs at
+`features.2, 5, 12, 16, 19, 23`).
+
 SHAP is not installed in the project environment, so **occlusion sensitivity** is used together
 with Grad-CAM as the dependency-free, deterministic second explanation method (the assignment
 allows Grad-CAM or SHAP; comparing Grad-CAM with a second, model-agnostic method strengthens the
@@ -975,18 +988,18 @@ analysis). The selected images, settings and summary are saved in `outputs/phase
 Five convolution layers are inspected, one or two per depth stage. For the first layer
 (`features.0`, which receives the three RGB channels) every 3×3 filter is plotted directly as an
 RGB patch. Deeper layers receive 32–128 input channels, so a single 3×3 kernel cannot be shown as
-one RGB image; each kernel is averaged over its input channels and displayed as a diverging
-heatmap (blue = negative mean weight, red = positive). `outputs/phase4/filter_stats.csv` stores
-the full statistics (mean, standard deviation, minimum, maximum, fraction of near-zero weights and
+one RGB image; each kernel is averaged over its input channels and displayed as a diverging heatmap
+(blue = negative mean weight, red = positive). `outputs/phase4/filter_stats.csv` stores the full
+statistics (mean, standard deviation, minimum, maximum, fraction of near-zero weights and
 per-filter L2 norms):
 
 | Stage | Layer | Module | In → Out | Filters | Weight std | Fraction abs(w) < 0.01 | Mean filter L2 (min–max) |
 |---|---|---|---:|---:|---:|---:|---:|
-| Early | Block 1 · Conv1 (stride 2) | `features.0` | 3 → 32 | 32 | 0.1636 | 4.17 % | 0.842 (0.490–0.981) |
-| Early | Block 1 · Conv2 | `features.3` | 32 → 32 | 32 | 0.1298 | 6.46 % | 2.200 (1.917–2.439) |
-| Middle | Block 2 · Conv1 | `features.8` | 32 → 64 | 64 | 0.1341 | 6.98 % | 2.304 (1.467–2.839) |
-| Middle | Block 3 · Conv2 | `features.19` | 128 → 128 | 128 | 0.1040 | 7.83 % | 3.641 (3.125–3.957) |
-| Late | Block 4 · Conv1 | `features.24` | 128 → 256 | 256 | 0.0674 | 13.93 % | 2.289 (2.050–2.504) |
+| Early | Block 1 · Conv1 (stride 2) | `features.0` | 3 → 32 | 32 | 0.1210 | 6.71 % | 0.627 (0.518–0.731) |
+| Early | Block 1 · Conv2 | `features.3` | 32 → 32 | 32 | 0.1000 | 8.54 % | 1.693 (1.301–1.957) |
+| Middle | Block 2 · Conv1 | `features.7` | 32 → 64 | 64 | 0.0906 | 9.01 % | 1.540 (1.185–1.936) |
+| Middle | Block 3 · Conv2 | `features.17` | 128 → 128 | 128 | 0.0712 | 11.12 % | 2.438 (1.898–2.881) |
+| Late | Block 4 · Conv1 | `features.21` | 128 → 256 | 256 | 0.0482 | 17.57 % | 1.634 (1.392–1.902) |
 
 The first 32 filters of each selected layer are shown below (the late layer actually has 256
 filters; 32 of them are displayed).
@@ -1007,40 +1020,40 @@ filters; 32 of them are displayed).
 kernels are clearly **oriented gradients or edge detectors** (horizontal, vertical and diagonal
 transitions between dark and bright rows/columns), others are **colour-opponent / centre-surround
 blobs** (one colour in the centre and the opposite colour around it, or bright-vs-dark patches),
-and a few respond to a corner-like or T-junction arrangement of colours. These are the classic
+and a few respond to corner-like or T-junction arrangements of colours. These are the classic
 low-level face-recognition primitives needed to describe eye boundaries, eyebrows, lips, nostrils
 and hair/background contours. In the deeper layers the channel-averaged 3×3 kernels still show
 **structured signed patterns** (opposing positive and negative rows, columns, corners and
-centre-surround shapes), but they look noisier and are much smaller in magnitude. This is expected
+centre-surround shapes), but they look noisier and are smaller in magnitude. This is expected
 because a deep kernel acts on many abstract input channels whose signs can cancel when averaged:
 the average over input channels is only a visual summary, and the effective operation depends on
 which upstream channels are active for a given image. Quantitatively, the weight standard deviation
-falls from 0.164 in the first layer to 0.067 in block 4 and the fraction of near-zero weights rises
-from 4.2 % to 13.9 %, while L2 norms stay healthy (2.29 on average at block 4). Block 3 conv2 has
-the largest mean filter norm (3.64) and the tightest spread (3.12–3.96), whereas block 2 conv1 has
-the widest spread (1.47–2.84). None of the kernels has collapsed to zero, and even the late layer
-keeps 86 % of its weights above 0.01 in magnitude.
+falls from 0.121 in the first layer to 0.048 in block 4 and the fraction of near-zero weights rises
+from 6.7 % to 17.6 %, while L2 norms stay healthy (1.63 on average at block 4). Block 3 conv2 has
+the largest mean filter norm (2.44) and the tightest spread (1.90–2.88), whereas block 2 conv1 has
+the widest spread (1.19–1.94). None of the kernels has collapsed to zero, and even the late layer
+keeps 82.4 % of its weights above 0.01 in magnitude.
 
 ### Feature maps across depth
 
 Forward hooks capture ReLU activations at six layers, spanning early (`features.2`, `features.5`),
-middle (`features.13`, `features.18`, `features.21`) and late (`features.26`) depth. Statistics
+middle (`features.12`, `features.16`, `features.19`) and late (`features.23`) depth. Statistics
 were averaged over the 12 selected test images (6 correctly classified + 6 misclassified; Section
 B below):
 
 | Stage | Layer | Module | Shape (C × H × W) | Positive frac. | Near-zero frac. | Mean activation | Mean max | Channel-mean std |
 |---|---|---|---:|---:|---:|---:|---:|---:|
-| Early | Block 1 · Conv1 + ReLU | `features.2` | 32 × 112 × 112 | 0.419 | 0.644 | 0.264 | 12.92 | 0.272 |
-| Early | Block 1 · Conv2 + ReLU | `features.5` | 32 × 112 × 112 | 0.335 | 0.713 | 0.195 | 8.53 | 0.088 |
-| Middle | Block 2 · Conv2 + ReLU | `features.13` | 64 × 56 × 56 | 0.260 | 0.764 | 0.118 | 5.27 | 0.063 |
-| Middle | Block 3 · Conv1 + ReLU | `features.18` | 128 × 28 × 28 | 0.173 | 0.848 | 0.046 | 3.66 | 0.028 |
-| Middle | Block 3 · Conv2 + ReLU | `features.21` | 128 × 28 × 28 | 0.007 | 0.994 | 0.001 | 1.23 | 0.002 |
-| Late | Block 4 · Conv1 + ReLU | `features.26` | 256 × 14 × 14 | 0.116 | 0.904 | 0.244 | 23.29 | 0.246 |
+| Early | Block 1 · Conv1 + ReLU | `features.2` | 32 × 112 × 112 | 0.494 | 0.542 | 0.332 | 8.60 | 0.268 |
+| Early | Block 1 · Conv2 + ReLU | `features.5` | 32 × 112 × 112 | 0.482 | 0.567 | 0.251 | 7.60 | 0.130 |
+| Middle | Block 2 · Conv2 + ReLU | `features.12` | 64 × 56 × 56 | 0.370 | 0.664 | 0.167 | 5.33 | 0.079 |
+| Middle | Block 3 · Conv1 + ReLU | `features.16` | 128 × 28 × 28 | 0.285 | 0.736 | 0.118 | 3.93 | 0.048 |
+| Middle | Block 3 · Conv2 + ReLU | `features.19` | 128 × 28 × 28 | 0.132 | 0.881 | 0.042 | 3.37 | 0.022 |
+| Late | Block 4 · Conv1 + ReLU | `features.23` | 256 × 14 × 14 | 0.439 | 0.607 | 0.666 | 15.75 | 0.345 |
 
 `feature_maps_early.png`, `feature_maps_middle.png` and `feature_maps_late.png` show the first 16
-channels for one correctly classified test image (Kate Winslet, test index 2005, predicted with
-probability 1.00); `feature_maps_comparison.png` shows how the channel-mean activation map of four
-test images changes from early to middle to late layers.
+channels for one correctly classified test image (Kate Winslet, test index 2004);
+`feature_maps_comparison.png` shows how the channel-mean activation map of four test images
+changes from early to middle to late layers.
 
 ![Phase 4 — early feature maps (block 1 conv1 + ReLU, 32 × 112 × 112, first 16 channels)](../outputs/phase4/feature_maps_early.png)
 
@@ -1052,35 +1065,33 @@ test images changes from early to middle to late layers.
 
 **What the feature maps show.** Early feature maps are **dense, high-resolution and
 edge/texture-like**: at 112 × 112 they preserve the face outline, eye sockets, eyebrows, nose,
-lips, teeth, hair strands and earrings. Individual channels are selective to different structures
-— some respond strongly to the eyes, some to the mouth/lips, some to vertical facial contours or
-brightness gradients — while 64–71 % of their entries are near zero. At the middle stages the
-spatial grid shrinks to 56 × 56 and then 28 × 28: the maps become **sparser and more semantic**,
-highlighting the two eye regions and the mouth as coarse blobs, and the channel-mean maps in
-`feature_maps_comparison.png` show the face layout rather than pixel-level texture. At the late
-layer (14 × 14 × 256) only 11.6 % of activations are positive (90.4 % near zero); the channel-mean
-map is a very coarse face template with the strongest responses around the eyes, upper face and
-mouth. One notable observation is that `features.21` (block 3 conv2) is almost completely inactive
-on these images (0.7 % positive, 99.4 % near zero, mean 0.001) — a near-dead ReLU stage after
-BatchNorm — yet block 4 conv1 immediately recovers strong, sparse activations (max 23.29), so the
-network still has a working path to the classifier; this is exactly the kind of insight that
-inspecting feature maps provides.
+lips, teeth, hair strands and earrings, with roughly half of their entries positive and 54–57 %
+near zero. Individual channels are selective to different structures — some respond strongly to
+the eyes, some to the mouth/lips, some to vertical facial contours or brightness gradients. At the
+middle stages the spatial grid shrinks to 56 × 56 and then 28 × 28: the maps become **sparser and
+more semantic**, with positivity falling to 37.0 % (`features.12`), 28.5 % (`features.16`) and
+13.2 % (`features.19`), highlighting the eyes and mouth as coarse blobs. Unlike the earlier
+dropout-heavy snapshot, there is **no completely dead ReLU stage** here: even the sparsest layer
+`features.19` remains active (mean 0.042, max 3.37), and the late layer (`features.23`, 14 × 14 ×
+256) recovers strong, sparsely distributed face activations (43.9 % positive, mean 0.666, max
+15.75). The channel-mean maps in `feature_maps_comparison.png` show the face layout rather than
+pixel-level texture, and the late layer has the highest channel-mean std (0.345), indicating
+strong channel selectivity.
 
 **Early versus deep features and identity justifiability.** The hierarchy is clearly visible in
 the numbers and pictures: early layers have **high spatial resolution and few channels**
 (112 × 112 × 32) and capture generic, identity-agnostic facial structure shared by all 50 people;
 middle layers trade resolution for channels (28 × 28 × 128) and combine those primitives into
 coarse facial parts and configurations; the late layer is **spatially tiny and wide**
-(14 × 14 × 256) and its channel-mean maps and channel selectivity (channel-mean std 0.246, by far
-the highest) indicate identity-specific, class-relevant combinations. This mirrors the Phase 1
-finding that face shape, eyes/eyebrows and mouth appearance are the discriminative cues for these
-50 identities. The filters and feature maps therefore **justify using a CNN for identity
-recognition**: the network builds a hierarchy from local edges/colour blobs to global face
-structure, and (as shown with Grad-CAM below) its decision evidence sits on facial features rather
-than the background. At the same time, no single filter or feature-map channel "is" a person:
-identity evidence is distributed across many channels and is only assembled by global average
-pooling and the linear classifier, which is consistent with the 93.20 % test accuracy and the
-remaining lookalike confusions reported in Phase 3.
+(14 × 14 × 256) and its channel-mean maps and channel selectivity indicate identity-specific,
+class-relevant combinations. This mirrors the Phase 1 finding that face shape, eyes/eyebrows and
+mouth appearance are the discriminative cues for these 50 identities. The filters and feature maps
+therefore **justify using a CNN for identity recognition**: the network builds a hierarchy from
+local edges/colour blobs to global face structure, and (as shown with Grad-CAM below) its decision
+evidence sits on facial features rather than the background. At the same time, no single filter or
+feature-map channel "is" a person: identity evidence is distributed across many channels and is
+only assembled by global average pooling and the linear classifier, which is consistent with the
+94.17 % test accuracy and the remaining lookalike confusions reported in Phase 3.
 
 ## Question B — Grad-CAM and occlusion sensitivity
 
@@ -1094,21 +1105,21 @@ and first three misclassified images are also used for occlusion sensitivity (6 
 
 | # | Test index | True label | Predicted label | Confidence | Role | Used for occlusion |
 |---:|---:|---|---|---:|---|---|
-| 1 | 2005 | Kate Winslet | Kate Winslet | 1.0000 | correct | yes |
-| 2 | 83 | Clive Owen | Clive Owen | 0.9999 | correct | yes |
-| 3 | 668 | David Duchovny | David Duchovny | 0.8868 | correct | yes |
-| 4 | 924 | George Clooney | George Clooney | 1.0000 | correct | no |
-| 5 | 961 | Gwyneth Paltrow | Gwyneth Paltrow | 0.9624 | correct | no |
-| 6 | 1969 | Julia Roberts | Julia Roberts | 0.9861 | correct | no |
-| 7 | 1050 | Halle Berry | Salma Hayek | 0.9975 | misclassified | yes |
-| 8 | 1680 | Jessica Simpson | Katherine Heigl | 0.9973 | misclassified | yes |
-| 9 | 2384 | Lindsay Lohan | Jennifer Aniston | 0.9965 | misclassified | yes |
-| 10 | 3361 | Salma Hayek | Kate Winslet | 0.9858 | misclassified | no |
-| 11 | 3225 | Renee Zellweger | Nicole Kidman | 0.9797 | misclassified | no |
-| 12 | 3467 | Sharon Stone | Nicole Kidman | 0.9755 | misclassified | no |
+| 1 | 2004 | Kate Winslet | Kate Winslet | 0.9897 | correct | yes |
+| 2 | 83 | Clive Owen | Clive Owen | 0.9993 | correct | yes |
+| 3 | 668 | David Duchovny | David Duchovny | 0.9962 | correct | yes |
+| 4 | 923 | George Clooney | George Clooney | 0.9400 | correct | no |
+| 5 | 961 | Gwyneth Paltrow | Gwyneth Paltrow | 0.8603 | correct | no |
+| 6 | 1973 | Julia Roberts | Julia Roberts | 0.9943 | correct | no |
+| 7 | 1050 | Halle Berry | Salma Hayek | 0.9908 | misclassified | yes |
+| 8 | 727 | Drew Barrymore | Jodie Foster | 0.9903 | misclassified | yes |
+| 9 | 1440 | Jennifer Lopez | Jennifer Love Hewitt | 0.9843 | misclassified | yes |
+| 10 | 340 | Cristiano Ronaldo | John Travolta | 0.9822 | misclassified | no |
+| 11 | 3826 | Uma Thurman | Jodie Foster | 0.9792 | misclassified | no |
+| 12 | 3799 | Uma Thurman | Nicole Kidman | 0.9782 | misclassified | no |
 
 **Grad-CAM** (Selvaraju et al., 2017) is computed for the **predicted class** at the last
-convolution block ReLU (`features.26`, 14 × 14 × 256). For feature maps `A_k` and the gradient of
+convolution block ReLU (`features.23`, 14 × 14 × 256). For feature maps `A_k` and the gradient of
 the predicted-class logit `y^c` with respect to them, the channel weights are
 `α_k = (1 / Z) Σ_{i,j} ∂y^c / ∂A^k_{i,j}`, the map is
 `L^c = ReLU(Σ_k α_k A_k)`, upsampled bilinearly to 224 × 224 and normalised to [0, 1]. High
@@ -1133,52 +1144,53 @@ spatially uniform attribution it equals `0.60 × 0.60 = 0.36`.
 
 | Test index | True → Predicted | Confidence | CAM peak (x, y) | Peak distance from centre | Central-box CAM mass (60 %) |
 |---:|---|---:|---|---:|---:|
-| 2005 | Kate Winslet → Kate Winslet | 1.0000 | (0.676, 0.319) | 0.253 | 0.583 |
-| 83 | Clive Owen → Clive Owen | 0.9999 | (0.681, 0.248) | 0.310 | 0.412 |
-| 668 | David Duchovny → David Duchovny | 0.8868 | (0.248, 0.181) | 0.407 | 0.317 |
-| 924 | George Clooney → George Clooney | 1.0000 | (0.252, 0.252) | 0.350 | 0.508 |
-| 961 | Gwyneth Paltrow → Gwyneth Paltrow | 0.9624 | (0.248, 0.324) | 0.308 | 0.473 |
-| 1969 | Julia Roberts → Julia Roberts | 0.9861 | (0.252, 0.324) | 0.304 | 0.656 |
-| 1050 | Halle Berry → Salma Hayek | 0.9975 | (0.752, 0.109) | 0.465 | 0.433 |
-| 1680 | Jessica Simpson → Katherine Heigl | 0.9973 | (0.752, 0.252) | 0.354 | 0.634 |
-| 2384 | Lindsay Lohan → Jennifer Aniston | 0.9965 | (0.819, 0.462) | 0.321 | 0.406 |
-| 3361 | Salma Hayek → Kate Winslet | 0.9858 | (0.462, 0.752) | 0.255 | 0.624 |
-| 3225 | Renee Zellweger → Nicole Kidman | 0.9797 | (0.748, 0.248) | 0.354 | 0.558 |
-| 3467 | Sharon Stone → Nicole Kidman | 0.9755 | (0.319, 0.252) | 0.307 | 0.614 |
+| 2004 | Kate Winslet → Kate Winslet | 0.9897 | (0.676, 0.319) | 0.253 | 0.508 |
+| 83 | Clive Owen → Clive Owen | 0.9993 | (0.681, 0.319) | 0.256 | 0.560 |
+| 668 | David Duchovny → David Duchovny | 0.9962 | (0.819, 0.324) | 0.365 | 0.442 |
+| 923 | George Clooney → George Clooney | 0.9400 | (0.681, 0.319) | 0.256 | 0.500 |
+| 961 | Gwyneth Paltrow → Gwyneth Paltrow | 0.8603 | (0.181, 0.324) | 0.365 | 0.662 |
+| 1973 | Julia Roberts → Julia Roberts | 0.9943 | (0.252, 0.252) | 0.350 | 0.401 |
+| 1050 | Halle Berry → Salma Hayek | 0.9908 | (0.248, 0.176) | 0.410 | 0.402 |
+| 727 | Drew Barrymore → Jodie Foster | 0.9903 | (0.252, 0.252) | 0.350 | 0.568 |
+| 1440 | Jennifer Lopez → Jennifer Love Hewitt | 0.9843 | (0.252, 0.748) | 0.350 | 0.396 |
+| 340 | Cristiano Ronaldo → John Travolta | 0.9822 | (0.605, 0.462) | 0.112 | 0.557 |
+| 3826 | Uma Thurman → Jodie Foster | 0.9792 | (0.319, 0.252) | 0.307 | 0.684 |
+| 3799 | Uma Thurman → Nicole Kidman | 0.9782 | (0.252, 0.319) | 0.307 | 0.487 |
 
 Group summary (`gradcam_summary.csv`; coordinates are normalised to [0, 1], centre = (0.5, 0.5)):
 
 | Group | n | Mean confidence | Mean central-box CAM mass (chance 0.36) | Mean peak distance from centre |
 |---|---:|---:|---:|---:|
-| Correct | 6 | 0.9725 | 0.4915 | 0.3220 |
-| Misclassified | 6 | 0.9887 | 0.5446 | 0.3426 |
-| All | 12 | 0.9806 | 0.5181 | 0.3323 |
+| Correct | 6 | 0.9633 | 0.5121 | 0.3073 |
+| Misclassified | 6 | 0.9842 | 0.5158 | 0.3060 |
+| All | 12 | 0.9737 | 0.5139 | 0.3067 |
 
-**Which regions the model uses.** Across all 12 images, **51.8 %** of the Grad-CAM mass lies in
+**Which regions the model uses.** Across all 12 images, **51.4 %** of the Grad-CAM mass lies in
 the central 60 % × 60 % box, well above the 36 % expected for a uniform (spatially uninformative)
-map, and the mean CAM peak is only 0.332 (normalised units) from the image centre. Visually, the
+map, and the mean CAM peak is only 0.307 (normalised units) from the image centre. Visually, the
 hot spots are concentrated on the **eyes and eyebrows** (often both eyes), with secondary
 activation on the **mouth/lips and chin**, and little evidence on background corners or image
-borders. For example, Kate Winslet's map highlights both eyes and the mouth; Clive Owen's map
-highlights both eyes almost exclusively; Julia Roberts' map highlights the eyes and lips (and has
-the highest central mass, 0.656). Gwyneth Paltrow's and Sharon Stone's maps focus strongly on one
-eye/eyebrow area with a weaker response on the other eye. This is consistent with a face
-recogniser that reads identity from the eye/brow region and mouth shape — the same cues a person
-would use — rather than from image artefacts.
+borders. For example, Kate Winslet's map highlights the eye region and face centre (central mass
+0.508); Clive Owen's map is strongly central (0.560); Gwyneth Paltrow has the highest central
+mass among the correct samples (0.662); Uma Thurman → Jodie Foster has the highest overall
+central mass (0.684), concentrated on the face despite the wrong predicted identity. This is
+consistent with a face recogniser that reads identity from the eye/brow and mouth region — the
+same cues a person would use — rather than from image artefacts.
 
 **Correct versus misclassified images.** The six misclassifications are the model's *most
-confident* errors (mean confidence 0.9887 vs 0.9725 for correct images), so they are deliberately
-hard cases. Their Grad-CAM maps still sit on the face (central mass 0.5446, even slightly higher
-than 0.4915 for correct images; mean peak distance 0.343 vs 0.322) and mostly highlight eyes and
-eyebrows (e.g. Jessica Simpson → Katherine Heigl on both eyes, Halle Berry → Salma Hayek on the
-eyes and brow). Thus the errors are **not** caused by the model looking at the background or at
-spurious corners; the network looks at the right facial regions but maps the facial appearance to
-the wrong identity — exactly the lookalike confusions observed in Phase 3 (Lindsay Lohan →
-Jennifer Aniston; Renee Zellweger and Sharon Stone → Nicole Kidman; Salma Hayek → Kate Winslet).
-Two of the misclassified maps (Salma Hayek → Kate Winslet, peak at (0.462, 0.752), and Lindsay
-Lohan → Jennifer Aniston, peak at (0.819, 0.462)) put their strongest activation on the mouth or
-on the visible eye beside the hair fringe, showing that a wrong identity can be driven by a subset
-of facial features rather than by the whole face.
+confident* errors (mean confidence 0.9842 vs 0.9633 for correct images), so they are deliberately
+hard cases. Their Grad-CAM maps still sit on the face (central mass 0.5158, essentially the same as
+0.5121 for correct images; mean peak distance 0.306 vs 0.307) and mostly highlight eyes and
+eyebrows. Examples include Halle Berry → Salma Hayek on the eye/face area (peak (0.248, 0.176),
+central mass 0.402), Drew Barrymore → Jodie Foster on both eyes/face (0.568) and Uma Thurman →
+Jodie Foster on the central face (0.684). Cristiano Ronaldo → John Travolta has the peak closest
+to the centre of all 12 images (distance 0.112, mass 0.557). Thus the errors are **not** caused by
+the model looking at the background or at spurious corners; the network looks at the right facial
+regions but maps the facial appearance to the wrong identity — exactly the lookalike confusions
+observed in Phase 3 (Jodie Foster as a frequent attractor, Halle Berry → Jennifer Aniston/Salma
+Hayek, Uma Thurman → Jodie Foster/Nicole Kidman). Jennifer Lopez → Jennifer Love Hewitt has its
+peak low in the image (0.252, 0.748), on the mouth/chin/neck area, showing that a wrong identity
+can be driven by a subset of facial features rather than the whole face.
 
 ### Occlusion sensitivity results and agreement with Grad-CAM
 
@@ -1186,57 +1198,58 @@ of facial features rather than by the whole face.
 
 | Test index | True → Predicted | Confidence / base prob. | Max probability drop | Mean positive drop | Fraction of positive cells | Central-box positive-drop share (60 %) | Pearson r vs Grad-CAM | Top-25 % mask IoU |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|
-| 2005 | Kate Winslet → Kate Winslet | 1.0000 | 0.0013 | 0.0000 | 0.612 | 0.574 | 0.446 | 0.500 |
-| 83 | Clive Owen → Clive Owen | 0.9999 | 0.0256 | 0.0009 | 0.673 | 0.590 | 0.548 | 0.733 |
-| 668 | David Duchovny → David Duchovny | 0.8868 | 0.7259 | 0.0771 | 0.612 | 0.277 | 0.687 | 0.529 |
-| 1050 | Halle Berry → Salma Hayek | 0.9975 | 0.0840 | 0.0066 | 0.694 | 0.445 | 0.156 | 0.368 |
-| 1680 | Jessica Simpson → Katherine Heigl | 0.9973 | 0.0823 | 0.0044 | 0.653 | 0.394 | 0.575 | 0.368 |
-| 2384 | Lindsay Lohan → Jennifer Aniston | 0.9965 | 0.0316 | 0.0028 | 0.796 | 0.440 | 0.836 | 0.444 |
+| 2004 | Kate Winslet → Kate Winslet | 0.9897 | 0.2295 | 0.0138 | 0.633 | 0.656 | 0.564 | 0.529 |
+| 83 | Clive Owen → Clive Owen | 0.9993 | 0.0066 | 0.0008 | 0.714 | 0.602 | 0.642 | 0.444 |
+| 668 | David Duchovny → David Duchovny | 0.9962 | 0.0612 | 0.0050 | 0.816 | 0.535 | 0.294 | 0.130 |
+| 1050 | Halle Berry → Salma Hayek | 0.9908 | 0.1170 | 0.0104 | 0.653 | 0.437 | 0.580 | 0.300 |
+| 727 | Drew Barrymore → Jodie Foster | 0.9903 | 0.1812 | 0.0148 | 0.612 | 0.729 | 0.636 | 0.300 |
+| 1440 | Jennifer Lopez → Jennifer Love Hewitt | 0.9843 | 0.3746 | 0.0286 | 0.694 | 0.567 | 0.468 | 0.368 |
 
 Group summary (`occlusion_summary.csv`):
 
 | Group | n | Mean confidence | Mean max probability drop | Mean positive drop | Central-box positive-drop share (chance 0.36) | Pearson r vs Grad-CAM | Top-25 % mask IoU |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Correct | 3 | 0.9622 | 0.2510 | 0.0260 | 0.4803 | 0.5601 | 0.5876 |
-| Misclassified | 3 | 0.9971 | 0.0660 | 0.0046 | 0.4259 | 0.5225 | 0.3938 |
-| All | 6 | 0.9797 | 0.1585 | 0.0153 | 0.4531 | 0.5413 | 0.4907 |
+| Correct | 3 | 0.9951 | 0.0991 | 0.0066 | 0.5978 | 0.5003 | 0.3681 |
+| Misclassified | 3 | 0.9885 | 0.2242 | 0.0180 | 0.5773 | 0.5612 | 0.3228 |
+| All | 6 | 0.9918 | 0.1617 | 0.0123 | 0.5875 | 0.5307 | 0.3455 |
 
 **What occlusion shows.** Positive-drop attribution is again concentrated in the central face:
-**45.3 %** of the positive drop lies in the central 60 % × 60 % box (chance 0.36), and 67.4 % of
+**58.8 %** of the positive drop lies in the central 60 % × 60 % box (chance 0.36), and 68.7 % of
 the 49 patch positions have a positive drop on average, meaning hiding most individual patches
-slightly reduces the predicted-class probability. The clearest localisation is for **David
-Duchovny** (confidence 0.8868, the least saturated sample): occluding the top-left
-forehead/hairline patch drops the predicted-class probability by **0.726**, the largest single
-effect in the study, and the map is dominated by that patch (central share only 0.277). For the
-very confident samples (confidence ≥ 0.9965) the maximum probability drop is small (0.0013–0.0840)
-even when the identity of the peak region matches Grad-CAM, because the softmax probability is
-already saturated near 1.0 and has little room to fall; the `occlusion_examples.png` rows for
-Kate Winslet and Clive Owen therefore look almost black even though the relative 7 × 7 pattern
-still has structure. The occlusion map should be read as a **coarse, probability-scale**
-sensitivity measure (7 × 7 blocks of 32 × 32 pixels), not as a pixel-accurate segmentation.
+slightly reduces the predicted-class probability. The clearest localisation is for **Jennifer
+Lopez → Jennifer Love Hewitt** (confidence 0.9843): occluding a patch drops the predicted-class
+probability by **0.375**, the largest single effect in the study, and its positive drop is
+concentrated in the central face (central share 0.567). **Drew Barrymore → Jodie Foster** shows
+the next largest drop (0.181, central share 0.729, the highest central share). For the
+near-saturated correct samples (confidence ≥ 0.9897) the maximum probability drop is smaller
+(0.0066 for Clive Owen, 0.0612 for David Duchovny, 0.2295 for Kate Winslet), because the softmax
+probability is already close to 1.0 and has less room to fall; `occlusion_examples.png` therefore
+has low contrast for the most confident samples even when the relative 7 × 7 pattern still has
+structure. The occlusion map should be read as a **coarse, probability-scale** sensitivity
+measure (7 × 7 blocks of 32 × 32 pixels), not as a pixel-accurate segmentation.
 
 **Agreement between Grad-CAM and occlusion.** The two explanation methods agree moderately:
 across the 6 images the mean Pearson correlation between the Grad-CAM and occlusion grids is
-**0.541** (correct 0.560, misclassified 0.523) and the mean top-25 % attribution-mask IoU is
-**0.491** (correct 0.588, misclassified 0.394). Agreement is strongest where probabilities are
-not saturated and the attribution is spatially structured — Lindsay Lohan → Jennifer Aniston
-(r = 0.836), David Duchovny (r = 0.687) and Clive Owen (IoU = 0.733) — and weakest for Halle Berry
-→ Salma Hayek (r = 0.156). Because both methods highlight the eye/face region more than chance
-while differing in the fine pattern, the safest conclusion is that **both converge on the central
-face as the main evidence region, with Grad-CAM giving smoother, more eye-focused maps and
-occlusion giving coarser, occasionally corner-dominated or saturation-limited maps**.
+**0.531** (correct 0.500, misclassified 0.561) and the mean top-25 % attribution-mask IoU is
+**0.345** (correct 0.368, misclassified 0.323). Agreement is strongest for Clive Owen (r = 0.642),
+Drew Barrymore → Jodie Foster (r = 0.636) and Kate Winslet (IoU = 0.529), and weakest for David
+Duchovny (r = 0.294, IoU = 0.130). Because both methods highlight the central face region more
+than chance while differing in fine pattern, the safest conclusion is that **both converge on the
+central face as the main evidence region, with Grad-CAM giving smoother, more eye-focused maps and
+occlusion giving coarser, occasionally saturation-limited maps**.
 
 ### What the interpretation shows and its limitations
 
 * **Identity evidence is facial and hierarchical.** Filters progress from colour/edge primitives
-  to abstract signed patterns; feature maps progress from detailed, dense face contours to sparse,
-  coarse face-layout representations; Grad-CAM and occlusion both place most attribution on the
-  eyes/eyebrows and mouth in the central face. This supports that the 93.20 % test accuracy comes
-  from facial structure, not background shortcuts.
+  to abstract signed patterns; feature maps progress from dense, detailed face contours to sparse,
+  coarse face-layout representations (with the late layer strongly active and channel-selective);
+  Grad-CAM and occlusion both place most attribution on the eyes/eyebrows and mouth in the central
+  face. This supports that the 94.17 % test accuracy comes from facial structure, not background
+  shortcuts.
 * **Misclassifications are face-driven, not background-driven.** The most confident errors have
-  central-face attribution comparable to (even slightly higher than) correct images; they appear
-  to be genuine lookalike confusions among identities with similar appearance, consistent with
-  the Phase 3 confusion analysis.
+  central-face attribution comparable to correct images (Grad-CAM central mass 0.5158 vs 0.5121;
+  occlusion central share 0.577 vs 0.598); they appear to be genuine lookalike confusions among
+  identities with similar appearance, consistent with the Phase 3 confusion analysis.
 * **Limitations.** The attribution study covers 12 images for Grad-CAM and 6 for occlusion from a
   single model and single training seed; the misclassified set is the most confident errors (so
   it is not representative of the full error distribution). Grad-CAM is computed on a 14 × 14
@@ -1255,9 +1268,10 @@ The per-image values and reproducibility settings for all figures in this sectio
 # Phase 5 — Transfer Learning & Face Detection (30 points)
 
 This phase transfers the **best saved Phase 3 model** (`ImprovedCNN`, experiment
-`E6_no_augmentation`, 596,434 trainable parameters, 50 Public Figures classes, dropout 0.3, best
-epoch 60, validation accuracy 98.66 %, test accuracy 93.20 %) to the **11-class Celebrity Faces**
-dataset and studies whether MTCNN face detection preprocessing helps. `src.phase5.run_phase5`:
+`E2_no_dropout`, 596,434 trainable parameters, 50 Public Figures classes, no dropout layers in
+the source backbone, best epoch 23, validation accuracy 99.23 %, test accuracy 94.17 %) to the
+**11-class Celebrity Faces** dataset and studies whether MTCNN face detection preprocessing
+helps. `src.phase5.run_phase5`:
 
 * loads `outputs/phase3/best_model.pt` as the **source model**;
 * **replaces the final 50-class classifier** with a new **11-class head**
@@ -1272,9 +1286,10 @@ dataset and studies whether MTCNN face detection preprocessing helps. `src.phase
 * compares the original and processed test results and discusses whether face detection — here and
   if applied before Phase 1/2 — helps identity recognition.
 
-The classifier head is trained for at most 150 epochs (Adam, lr 1e-3, weight decay 1e-5, batch 32)
-with early stopping on validation accuracy; it selected **epoch 146** (validation loss 2.0566,
-validation accuracy 36.67 %). All results are in `outputs/phase5/`.
+The classifier head is trained for at most 150 epochs (Adam, lr 1e-3, weight decay 1e-5, batch 32,
+head dropout 0.3) with early stopping on validation accuracy (`min_delta = 0.002`, `patience = 25`);
+it selected **epoch 51** (validation loss 1.9240, validation accuracy 38.33 %) and stopped early at
+epoch 76. All results are in `outputs/phase5/`.
 
 ## Question A — preparing the model for transfer learning
 
@@ -1297,19 +1312,24 @@ model — frozen backbone + trained head — is reconstructed for evaluation).
 
 | Metric (original test set) | Value |
 |---|---:|
-| Test loss | 1.9655 |
-| Accuracy | 34.44 % |
-| Precision (macro) | 0.3597 |
-| Recall (macro) | 0.3061 |
-| F1-score (macro) | 0.2961 |
-| AUC (macro, one-vs-rest) | 0.7658 |
-| Top-5 accuracy | 76.67 % |
+| Test loss | 1.9526 |
+| Accuracy | 32.22 % |
+| Precision (macro) | 0.3183 |
+| Recall (macro) | 0.2970 |
+| F1-score (macro) | 0.2929 |
+| AUC (macro, one-vs-rest) | 0.7866 |
+| Top-5 accuracy | 81.67 % |
 
-Per-class, **Denzel Washington** (F1 0.514) and **Robert Downey Jr** (F1 0.606) transfer best,
-while **Johnny Depp** and **Sandra Bullock** are never recovered (F1 0.000). The confusion
-structure is dominated by the largest class: most errors are sent to **Scarlett Johansson**
-(30 test images, recall 0.767, precision 0.319), e.g. 9 Sandra Bullock, 8 Jennifer Lawrence,
-7 Johnny Depp and 6 Tom Hanks test images predicted as Scarlett Johansson.
+Per-class, **Scarlett Johansson** (F1 0.493, precision 0.419, recall 0.600) and **Denzel
+Washington** (F1 0.419, precision 0.321, recall 0.600) transfer best, followed by Megan Fox
+(0.364), Robert Downey Jr (0.333) and Jennifer Lawrence (0.333); **Sandra Bullock** (F1 0.148,
+precision 0.167, recall 0.133) and **Johnny Depp** (F1 0.160, precision 0.200, recall 0.133)
+transfer worst. No class has zero recall, but every class has many errors. The confusion structure
+is dominated by the largest class: most errors are sent to **Scarlett Johansson** (25 test images
+predicted as her; precision 0.419, recall 0.600), e.g. 6 Sandra Bullock, 5 Jennifer Lawrence and
+4 Brad Pitt test images predicted as Scarlett Johansson. Other frequent confusions are Tom Hanks →
+Denzel Washington (4), Megan Fox → Robert Downey Jr (4), Robert Downey Jr → Denzel Washington (4)
+and Johnny Depp → Brad Pitt (4).
 
 ![Phase 5 — original test set, row-normalised confusion matrix](../outputs/phase5/original/confusion_matrix.png)
 
@@ -1334,13 +1354,13 @@ detector probability). The mean selected detection probability is 0.999.
 | Angelina Jolie | 100 | 100 | 0 | 1.00 | 1.14 | 10 |
 | Brad Pitt | 100 | 100 | 0 | 1.00 | 1.17 | 11 |
 | Denzel Washington | 100 | 100 | 0 | 1.00 | 1.06 | 4 |
-| Jennifer Lawrence | 100 | 100 | 0 | 1.00 | 1.18 | 11 |
-| Johnny Depp | 100 | 100 | 0 | 1.00 | 1.17 | 13 |
+| Jennifer Lawrence | 100 | 100 | 0 | 1.00 | 1.17 | 11 |
+| Johnny Depp | 100 | 100 | 0 | 1.00 | 1.16 | 13 |
 | Megan Fox | 100 | 100 | 0 | 1.00 | 1.00 | 0 |
-| Natalie Portman | 100 | 100 | 0 | 1.00 | 1.09 | 7 |
-| Robert Downey Jr | 100 | 100 | 0 | 1.00 | 1.34 | 17 |
-| Sandra Bullock | 100 | 100 | 0 | 1.00 | 1.24 | 15 |
-| Scarlett Johansson | 200 | 200 | 0 | 1.00 | 1.14 | 22 |
+| Natalie Portman | 100 | 100 | 0 | 1.00 | 1.08 | 6 |
+| Robert Downey Jr | 100 | 100 | 0 | 1.00 | 1.33 | 16 |
+| Sandra Bullock | 100 | 100 | 0 | 1.00 | 1.23 | 15 |
+| Scarlett Johansson | 200 | 200 | 0 | 1.00 | 1.15 | 24 |
 | Tom Hanks | 100 | 99 | 1 | 0.99 | 1.03 | 3 |
 | **Total** | **1200** | **1199** | **1** | **0.999** | **1.14** | **113** |
 
@@ -1354,13 +1374,25 @@ construction.
 
 | Metric (MTCNN test set) | Value |
 |---|---:|
-| Test loss | 2.0044 |
-| Accuracy | 31.11 % |
-| Precision (macro) | 0.3376 |
-| Recall (macro) | 0.3000 |
-| F1-score (macro) | 0.2836 |
-| AUC (macro, one-vs-rest) | 0.7946 |
-| Top-5 accuracy | 77.22 % |
+| Test loss | 1.8370 |
+| Accuracy | 40.00 % |
+| Precision (macro) | 0.4538 |
+| Recall (macro) | 0.3697 |
+| F1-score (macro) | 0.3510 |
+| AUC (macro, one-vs-rest) | 0.8478 |
+| Top-5 accuracy | 85.56 % |
+
+Per-class, the strongest classes after MTCNN are **Denzel Washington** (F1 0.846, precision
+1.000, recall 0.733), **Robert Downey Jr** (F1 0.593, precision 0.667, recall 0.533), **Scarlett
+Johansson** (F1 0.571, precision 0.468, recall 0.733), **Megan Fox** (F1 0.519) and **Tom Hanks**
+(F1 0.487, precision 0.409, recall 0.600). The weakest are **Sandra Bullock** (F1 0.000, recall
+0.000), **Johnny Depp** (F1 0.091, recall 0.067), **Brad Pitt** (F1 0.111, recall 0.067) and
+**Jennifer Lawrence** (F1 0.125, precision 1.000 but recall 0.067). The confusion structure
+changes: **Angelina Jolie** becomes the main attractor (32 test images predicted as her, recall
+0.400, precision 0.158), followed by Scarlett Johansson (25 predictions) and Natalie Portman (20);
+the largest confusion cells are Sandra Bullock → Angelina Jolie (11), Jennifer Lawrence → Scarlett
+Johansson (11), Natalie Portman → Angelina Jolie (8), Angelina Jolie → Natalie Portman (7) and
+Brad Pitt → Scarlett Johansson (6).
 
 ![Phase 5 — MTCNN test set, row-normalised confusion matrix](../outputs/phase5/processed/confusion_matrix.png)
 
@@ -1378,35 +1410,44 @@ image of the predicted celebrity (rebuilt from `test_predictions.csv` when neede
 
 | Test set | Loss | Accuracy | Precision (macro) | Recall (macro) | F1 (macro) | AUC (macro) | Top-5 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Original Celebrity Faces | 1.9655 | 34.44 % | 0.3597 | 0.3061 | 0.2961 | 0.7658 | 76.67 % |
-| MTCNN-processed Celebrity Faces | 2.0044 | 31.11 % | 0.3376 | 0.3000 | 0.2836 | 0.7946 | 77.22 % |
-| **Δ (processed − original)** | +0.0389 | **−3.33 pp** | −0.0221 | −0.0061 | −0.0125 | +0.0288 | +0.56 pp |
+| Original Celebrity Faces | 1.9526 | 32.22 % | 0.3183 | 0.2970 | 0.2929 | 0.7866 | 81.67 % |
+| MTCNN-processed Celebrity Faces | 1.8370 | 40.00 % | 0.4538 | 0.3697 | 0.3510 | 0.8478 | 85.56 % |
+| **Δ (processed − original)** | −0.1156 | **+7.78 pp** | +0.1355 | +0.0727 | +0.0581 | +0.0612 | +3.89 pp |
 
-* **The frozen backbone transfers only weakly.** Training just the new head reaches **34.44 %**
-  accuracy (macro-F1 0.296, macro-AUC 0.766, top-5 76.67 %) against a **9.1 %** chance level. The
-  source `ImprovedCNN` was trained *from scratch* on the 50 Public Figures identities, so its 256-d
-  GAP features encode *those* people rather than generic face structure; the eleven Celebrity Faces
-  identities are unseen and come from a different image style. This is a property of the features,
-  not a training artefact: the macro-AUC (0.77) is far above chance and the linear probe saturates
-  near this level, but most confusions collapse onto the dominant **Scarlett Johansson** class. The
-  training curve shows the head still improving slowly at the patience limit, so a small
-  fraction of the gap is optimisation, but the ceiling itself is low.
-* **MTCNN face detection slightly hurt accuracy here (34.44 % → 31.11 %, −3.33 pp).** Detection was
-  almost perfect (99.92 %) and the difference is well within the ±2–3 pp noise of a 180-image test
-  set; note the processed set still has a marginally **higher** macro-AUC (0.795 vs 0.766) and top-5
-  accuracy (77.22 % vs 76.67 %). The most consistent explanation is that the **frozen features were
-  learned on full frames with background and hair**, and tightly cropping to the face removes
-  context the probe relied on and changes the object scale; with only 840 target training images and
-  the backbone frozen, the head cannot re-adapt to the new framing. Detection therefore did not
-  translate into a classification gain in this configuration.
-* **Applying face detection earlier (before Phase 1/2) would most likely have helped.** If the
-  *source* model had itself been trained on centred, MTCNN-aligned face crops of Public Figures,
-  its backbone would learn identity features from faces rather than from full scenes, and the
-  train/test domains of this phase would match — removing exactly the mismatch that makes the crop
-  preprocessing neutral/negative here. Combined with **unfreezing the last convolutional block** to
-  fine-tune a few layers on Celebrity Faces (rather than training only a linear head), that is the
-  natural next step we would take with more compute; the pipeline in `src/phase5.py` already exposes
-  the frozen-feature extraction and model-rebuild helpers needed for it.
+* **The frozen backbone transfers only weakly on the original frames.** Training just the new head
+  reaches **32.22 %** accuracy (macro-F1 0.293, macro-AUC 0.787, top-5 81.67 %) against a **9.1 %**
+  chance level. The source `ImprovedCNN` was trained *from scratch* on the 50 Public Figures
+  identities, so its 256-d GAP features encode *those* people rather than generic face structure;
+  the eleven Celebrity Faces identities are unseen and come from a different image style. This is a
+  property of the features, not a training artefact: the macro-AUC (0.79) is far above chance and
+  the linear probe saturates near this level (early stopped at epoch 76; best epoch 51 with 38.33 %
+  validation accuracy), but most confusions collapse onto the dominant **Scarlett Johansson** class
+  (25 predicted errors) and several identities remain very weak.
+* **MTCNN face detection clearly helped with this source model (32.22 % → 40.00 %, +7.78 pp).**
+  Detection was almost perfect (1,199 / 1,200 = 99.92 %; the single miss is a Tom Hanks image that
+  falls back to the resized original), and 113 images contained several faces, from which the
+  largest was selected. The gain is consistent across all metrics: test loss falls from 1.9526 to
+  1.8370, macro precision rises 0.3183 → 0.4538, macro recall 0.2970 → 0.3697, macro F1 0.2929 →
+  0.3510, macro AUC 0.7866 → 0.8478 and top-5 81.67 % → 85.56 %. In absolute terms +7.78 pp on
+  180 test images is +14 correctly classified images (one image = 0.56 pp). The likely reason is
+  that the source `E2_no_dropout` backbone was trained on full frames with background and hair
+  (augmentation on, no dropout); cropping to the detected face removes background clutter and
+  centres/scales the face consistently, which matches the features better. Individual classes
+  respond differently: Denzel Washington improves strongly (F1 0.419 → 0.846, precision 1.000),
+  as do Robert Downey Jr (0.333 → 0.593), Scarlett Johansson (0.493 → 0.571) and Tom Hanks
+  (0.276 → 0.487), while Sandra Bullock collapses to 0/15 and Jennifer Lawrence/Brad Pitt are
+  largely sent to Angelina Jolie/Scarlett Johansson. With only 180 test images, one seed and a
+  frozen backbone, the exact size of the gain is noisy, but the direction is consistent across
+  loss, accuracy, macro-F1, AUC and top-5.
+* **Applying face detection earlier (before Phase 1/2) would likely help further.** The positive
+  MTCNN result here suggests that face alignment removes a domain mismatch rather than hurting
+  the features. If the *source* model had itself been trained on centred, MTCNN-aligned face crops
+  of Public Figures, its backbone would learn identity features from faces rather than from full
+  scenes, and the train/test domains of this phase would match even more closely. Combined with
+  **unfreezing the last convolutional block** to fine-tune a few layers on Celebrity Faces (rather
+  than training only a linear head), that is the natural next step we would take with more
+  compute; the pipeline in `src/phase5.py` already exposes the frozen-feature extraction and
+  model-rebuild helpers needed for it.
 
 ---
 
@@ -1423,8 +1464,9 @@ image of the predicted celebrity (rebuilt from `test_predictions.csv` when neede
   and loads all results from disk via `src/artifacts.py` without training; any phase whose saved
   outputs are missing from the snapshot is run automatically (Phase 2/3 train, Phase 4 interprets
   the restored Phase 3 model, Phase 5 trains the new head and runs MTCNN) instead of failing; a
-  legacy Phase 2 snapshot trained under the older 15-epoch policy is detected and retrained
-  under the unified max-100 early-stopping policy; with
+  legacy Phase 2 snapshot trained under the older fixed-budget policy is detected and retrained
+  under the unified max-100 early-stopping policy (the saved Phase 2 run was resumed under this
+  policy and early-stopped at epoch 17 with best checkpoint epoch 12); with
   `RERUN_TRAINING = True`
   it runs/resumes the training pipeline, and `RESUME_FROM_CHECKPOINTS = False` retrains from scratch.
   Phase 3 writes to `outputs/phase3/` (or `outputs/phase3_extended/` with `--extended` / on Drive),
