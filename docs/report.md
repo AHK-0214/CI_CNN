@@ -24,7 +24,9 @@ Two independent datasets are used in this project:
 * **Celebrity Faces** — 11 different celebrities in `<celebrity>/` folders with no predefined split;
   used later for Phase 5 (transfer learning / face detection).
 
-## Question A — Public Figures dataset
+## Question A — Dataset structure and visual differences / similarities between classes
+
+### Public Figures dataset
 
 ### Structure (verified)
 
@@ -118,7 +120,7 @@ fine-grained task. There is also noticeable *intra-class* variation within each 
 expression, lighting, background, occasional accessories), which is why a CNN that learns
 hierarchical appearance features is better suited than hand-crafted features.
 
-## Question B — Celebrity Faces dataset
+### Celebrity Faces dataset
 
 ### Structure and image counts
 
@@ -154,7 +156,7 @@ Compared with Public Figures, these images are mostly red-carpet / event photogr
 variation in pose, lighting, background, clothing and image quality (different resolutions and
 aspect ratios), which makes them visually more heterogeneous per class.
 
-## Question C — Splitting method and data loading
+## Question B — Splitting method and number of images per set
 
 ### Splitting method
 
@@ -1288,8 +1290,8 @@ helps. `src.phase5.run_phase5`:
 
 The classifier head is trained for at most 150 epochs (Adam, lr 1e-3, weight decay 1e-5, batch 32,
 head dropout 0.3) with early stopping on validation accuracy (`min_delta = 0.002`, `patience = 25`);
-it selected **epoch 51** (validation loss 1.9240, validation accuracy 38.33 %) and stopped early at
-epoch 76. All results are in `outputs/phase5/`.
+it selected **epoch 86** (validation loss 1.8664, validation accuracy 37.22 %) and stopped early at
+epoch 111. All results are in `outputs/phase5/`.
 
 ## Question A — preparing the model for transfer learning
 
@@ -1312,24 +1314,25 @@ model — frozen backbone + trained head — is reconstructed for evaluation).
 
 | Metric (original test set) | Value |
 |---|---:|
-| Test loss | 1.9526 |
-| Accuracy | 32.22 % |
-| Precision (macro) | 0.3183 |
-| Recall (macro) | 0.2970 |
-| F1-score (macro) | 0.2929 |
-| AUC (macro, one-vs-rest) | 0.7866 |
-| Top-5 accuracy | 81.67 % |
+| Test loss | 1.8872 |
+| Accuracy | 33.33 % |
+| Precision (macro) | 0.3356 |
+| Recall (macro) | 0.3030 |
+| F1-score (macro) | 0.3003 |
+| AUC (macro, one-vs-rest) | 0.8017 |
+| Top-5 accuracy | 83.89 % |
 
-Per-class, **Scarlett Johansson** (F1 0.493, precision 0.419, recall 0.600) and **Denzel
-Washington** (F1 0.419, precision 0.321, recall 0.600) transfer best, followed by Megan Fox
-(0.364), Robert Downey Jr (0.333) and Jennifer Lawrence (0.333); **Sandra Bullock** (F1 0.148,
-precision 0.167, recall 0.133) and **Johnny Depp** (F1 0.160, precision 0.200, recall 0.133)
-transfer worst. No class has zero recall, but every class has many errors. The confusion structure
-is dominated by the largest class: most errors are sent to **Scarlett Johansson** (25 test images
-predicted as her; precision 0.419, recall 0.600), e.g. 6 Sandra Bullock, 5 Jennifer Lawrence and
-4 Brad Pitt test images predicted as Scarlett Johansson. Other frequent confusions are Tom Hanks →
-Denzel Washington (4), Megan Fox → Robert Downey Jr (4), Robert Downey Jr → Denzel Washington (4)
-and Johnny Depp → Brad Pitt (4).
+Per-class, **Scarlett Johansson** (F1 0.506, precision 0.408, recall 0.667) and **Megan Fox**
+(F1 0.381, precision 0.667, recall 0.267) transfer best, followed by Robert Downey Jr (0.370),
+Denzel Washington (0.359) and Tom Hanks (0.324); **Sandra Bullock** (F1 0.087, precision 0.125,
+recall 0.067) and **Johnny Depp** (F1 0.148, precision 0.167, recall 0.133) transfer worst.
+No class has zero recall, but every class has many errors. The confusion structure is dominated by
+the largest class: **49 test images are predicted as Scarlett Johansson** (precision 0.408, recall
+0.667), including 7 Sandra Bullock and 7 Jennifer Lawrence images; the largest cells are Sandra
+Bullock → Scarlett Johansson (7), Jennifer Lawrence → Scarlett Johansson (7), Scarlett Johansson →
+Jennifer Lawrence (4), Robert Downey Jr → Denzel Washington (4), Tom Hanks → Denzel Washington (4),
+Johnny Depp → Tom Hanks (4), Johnny Depp → Brad Pitt (4), Megan Fox → Robert Downey Jr (4) and
+Brad Pitt → Scarlett Johansson (4).
 
 ![Phase 5 — original test set, row-normalised confusion matrix](../outputs/phase5/original/confusion_matrix.png)
 
@@ -1374,25 +1377,26 @@ construction.
 
 | Metric (MTCNN test set) | Value |
 |---|---:|
-| Test loss | 1.8370 |
-| Accuracy | 40.00 % |
-| Precision (macro) | 0.4538 |
-| Recall (macro) | 0.3697 |
-| F1-score (macro) | 0.3510 |
-| AUC (macro, one-vs-rest) | 0.8478 |
-| Top-5 accuracy | 85.56 % |
+| Test loss | 1.7511 |
+| Accuracy | 42.22 % |
+| Precision (macro) | 0.4300 |
+| Recall (macro) | 0.3879 |
+| F1-score (macro) | 0.3643 |
+| AUC (macro, one-vs-rest) | 0.8613 |
+| Top-5 accuracy | 86.11 % |
 
 Per-class, the strongest classes after MTCNN are **Denzel Washington** (F1 0.846, precision
-1.000, recall 0.733), **Robert Downey Jr** (F1 0.593, precision 0.667, recall 0.533), **Scarlett
-Johansson** (F1 0.571, precision 0.468, recall 0.733), **Megan Fox** (F1 0.519) and **Tom Hanks**
-(F1 0.487, precision 0.409, recall 0.600). The weakest are **Sandra Bullock** (F1 0.000, recall
-0.000), **Johnny Depp** (F1 0.091, recall 0.067), **Brad Pitt** (F1 0.111, recall 0.067) and
-**Jennifer Lawrence** (F1 0.125, precision 1.000 but recall 0.067). The confusion structure
-changes: **Angelina Jolie** becomes the main attractor (32 test images predicted as her, recall
-0.400, precision 0.158), followed by Scarlett Johansson (25 predictions) and Natalie Portman (20);
-the largest confusion cells are Sandra Bullock → Angelina Jolie (11), Jennifer Lawrence → Scarlett
-Johansson (11), Natalie Portman → Angelina Jolie (8), Angelina Jolie → Natalie Portman (7) and
-Brad Pitt → Scarlett Johansson (6).
+1.000, recall 0.733), **Megan Fox** (F1 0.583, precision 0.778, recall 0.467), **Scarlett
+Johansson** (F1 0.539, precision 0.407, recall 0.800), **Tom Hanks** (F1 0.468, precision 0.344,
+recall 0.733) and **Natalie Portman** (F1 0.450, precision 0.360, recall 0.600). The weakest are
+**Sandra Bullock** (F1 0.000, recall 0.000) and **Brad Pitt** (F1 0.000, recall 0.000), followed by
+**Johnny Depp** (F1 0.214, recall 0.200), **Jennifer Lawrence** (F1 0.222, precision 0.667 but
+recall 0.133) and **Angelina Jolie** (F1 0.303). The confusion structure still concentrates on
+**Scarlett Johansson** (**59 test images predicted as her**, recall 0.800, precision 0.407),
+followed by Tom Hanks (32 predictions) and Natalie Portman (25); the largest confusion cells are
+Jennifer Lawrence → Scarlett Johansson (13), Brad Pitt → Tom Hanks (6), Brad Pitt → Scarlett
+Johansson (6), Robert Downey Jr → Johnny Depp (6), Sandra Bullock → Natalie Portman (5), Sandra
+Bullock → Scarlett Johansson (5) and Megan Fox → Tom Hanks (5).
 
 ![Phase 5 — MTCNN test set, row-normalised confusion matrix](../outputs/phase5/processed/confusion_matrix.png)
 
@@ -1410,35 +1414,35 @@ image of the predicted celebrity (rebuilt from `test_predictions.csv` when neede
 
 | Test set | Loss | Accuracy | Precision (macro) | Recall (macro) | F1 (macro) | AUC (macro) | Top-5 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Original Celebrity Faces | 1.9526 | 32.22 % | 0.3183 | 0.2970 | 0.2929 | 0.7866 | 81.67 % |
-| MTCNN-processed Celebrity Faces | 1.8370 | 40.00 % | 0.4538 | 0.3697 | 0.3510 | 0.8478 | 85.56 % |
-| **Δ (processed − original)** | −0.1156 | **+7.78 pp** | +0.1355 | +0.0727 | +0.0581 | +0.0612 | +3.89 pp |
+| Original Celebrity Faces | 1.8872 | 33.33 % | 0.3356 | 0.3030 | 0.3003 | 0.8017 | 83.89 % |
+| MTCNN-processed Celebrity Faces | 1.7511 | 42.22 % | 0.4300 | 0.3879 | 0.3643 | 0.8613 | 86.11 % |
+| **Δ (processed − original)** | −0.1361 | **+8.89 pp** | +0.0944 | +0.0849 | +0.0640 | +0.0596 | +2.22 pp |
 
 * **The frozen backbone transfers only weakly on the original frames.** Training just the new head
-  reaches **32.22 %** accuracy (macro-F1 0.293, macro-AUC 0.787, top-5 81.67 %) against a **9.1 %**
+  reaches **33.33 %** accuracy (macro-F1 0.300, macro-AUC 0.802, top-5 83.89 %) against a **9.1 %**
   chance level. The source `ImprovedCNN` was trained *from scratch* on the 50 Public Figures
   identities, so its 256-d GAP features encode *those* people rather than generic face structure;
   the eleven Celebrity Faces identities are unseen and come from a different image style. This is a
-  property of the features, not a training artefact: the macro-AUC (0.79) is far above chance and
-  the linear probe saturates near this level (early stopped at epoch 76; best epoch 51 with 38.33 %
-  validation accuracy), but most confusions collapse onto the dominant **Scarlett Johansson** class
-  (25 predicted errors) and several identities remain very weak.
-* **MTCNN face detection clearly helped with this source model (32.22 % → 40.00 %, +7.78 pp).**
+  property of the features, not a training artefact: the macro-AUC (0.80) is far above chance and
+  the linear probe early stopped at epoch 111 (best epoch 86 with 37.22 % validation accuracy), but
+  most confusions collapse onto the dominant **Scarlett Johansson** class (49 test images predicted
+  as her) and several identities remain very weak.
+* **MTCNN face detection clearly helped with this source model (33.33 % → 42.22 %, +8.89 pp).**
   Detection was almost perfect (1,199 / 1,200 = 99.92 %; the single miss is a Tom Hanks image that
   falls back to the resized original), and 113 images contained several faces, from which the
-  largest was selected. The gain is consistent across all metrics: test loss falls from 1.9526 to
-  1.8370, macro precision rises 0.3183 → 0.4538, macro recall 0.2970 → 0.3697, macro F1 0.2929 →
-  0.3510, macro AUC 0.7866 → 0.8478 and top-5 81.67 % → 85.56 %. In absolute terms +7.78 pp on
-  180 test images is +14 correctly classified images (one image = 0.56 pp). The likely reason is
+  largest was selected. The gain is consistent across the macro metrics: test loss falls from 1.8872
+  to 1.7511, macro precision rises 0.3356 → 0.4300, macro recall 0.3030 → 0.3879, macro F1 0.3003 →
+  0.3643, macro AUC 0.8017 → 0.8613 and top-5 83.89 % → 86.11 %. In absolute terms +8.89 pp on
+  180 test images is +16 correctly classified images (one image = 0.56 pp). The likely reason is
   that the source `E2_no_dropout` backbone was trained on full frames with background and hair
   (augmentation on, no dropout); cropping to the detected face removes background clutter and
   centres/scales the face consistently, which matches the features better. Individual classes
-  respond differently: Denzel Washington improves strongly (F1 0.419 → 0.846, precision 1.000),
-  as do Robert Downey Jr (0.333 → 0.593), Scarlett Johansson (0.493 → 0.571) and Tom Hanks
-  (0.276 → 0.487), while Sandra Bullock collapses to 0/15 and Jennifer Lawrence/Brad Pitt are
-  largely sent to Angelina Jolie/Scarlett Johansson. With only 180 test images, one seed and a
-  frozen backbone, the exact size of the gain is noisy, but the direction is consistent across
-  loss, accuracy, macro-F1, AUC and top-5.
+  respond differently: Denzel Washington improves strongly (F1 0.359 → 0.846, precision 1.000),
+  Megan Fox (0.381 → 0.583), Tom Hanks (0.324 → 0.468), Natalie Portman (0.261 → 0.450) and
+  Scarlett Johansson (0.506 → 0.539) also improve, while Brad Pitt and Sandra Bullock collapse to
+  F1 0.000 and Jennifer Lawrence falls from 0.320 to 0.222 (13 of her 15 images are sent to
+  Scarlett Johansson). With only 180 test images, one seed and a frozen backbone, the exact size of
+  the gain is noisy, but the direction is consistent across loss, accuracy, macro-F1, AUC and top-5.
 * **Applying face detection earlier (before Phase 1/2) would likely help further.** The positive
   MTCNN result here suggests that face alignment removes a domain mismatch rather than hurting
   the features. If the *source* model had itself been trained on centred, MTCNN-aligned face crops

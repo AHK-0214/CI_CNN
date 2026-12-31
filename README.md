@@ -246,15 +246,15 @@ final comparison table has two rows (Phase 2 baseline and the final Phase 3 mode
   596,434 params, 94.17 % test). The 50-class classifier is **replaced** by a new 11-class head
   (`Dropout(0.3) → Linear(256 → 11)`, 2,827 params) and the backbone (583,584 params) is **frozen**;
   only the head is trained on Celebrity Faces (840 / 180 / 180 split, seed 429).
-* Transfer model on the **original** Celebrity Faces test set: **32.22 %** accuracy, macro-F1 0.293,
-  macro-AUC 0.787, top-5 81.67 % — well above the 9.1 % chance level but a **weak** linear probe,
+* Transfer model on the **original** Celebrity Faces test set: **33.33 %** accuracy, macro-F1 0.300,
+  macro-AUC 0.802, top-5 83.89 % — well above the 9.1 % chance level but a **weak** linear probe,
   because the backbone was trained from scratch on the 50 Public Figures identities rather than on
   generic faces.
 * **MTCNN** (`thresholds=[0.6, 0.7, 0.7]`, `keep_all=True`) detects a face in **1,199 / 1,200
   (99.92 %)** images; the largest of multiple faces is kept (113 multi-face images). On the
-  MTCNN-cropped test set (identical split) the same model scores **40.00 %** accuracy
-  (macro-F1 0.351, macro-AUC 0.848, top-5 85.56 %) — i.e. face cropping **helps clearly here**
-  (**+7.78 pp**, +14 test images) with this source model, since the `E2_no_dropout` backbone was
+  MTCNN-cropped test set (identical split) the same model scores **42.22 %** accuracy
+  (macro-F1 0.364, macro-AUC 0.861, top-5 86.11 %) — i.e. face cropping **helps clearly here**
+  (**+8.89 pp**, +16 test images) with this source model, since the `E2_no_dropout` backbone was
   trained on full frames and cropping removes background clutter and centres/scales the face.
 * Discussion: applying face detection **before** Phase 1/2 (training the source on aligned face
   crops) plus fine-tuning the last block instead of only a linear head is the natural next step.
