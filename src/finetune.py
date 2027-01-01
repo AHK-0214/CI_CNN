@@ -269,6 +269,28 @@ def comparison_figure(comparison: pd.DataFrame):
     return fig
 
 
+def comparison_markdown(comparison) -> str:
+    """
+    Ready-to-paste Markdown table for the report (same row/column layout as the
+    bonus results table in ``docs/report.md``).
+    """
+    header = ("| Variant | Test set | Test loss | Accuracy | Macro F1 | Macro AUC | Top-5 |\n"
+              "|---|---|---:|---:|---:|---:|---:|\n")
+    lines = []
+    for _, row in comparison.iterrows():
+        label = str(row["Variant"])
+        test_set = "MTCNN" if "(MTCNN)" in label else "original"
+        variant = label.replace(" (MTCNN)", "").replace(" (original)", "")
+        if variant.startswith("Frozen backbone"):
+            variant = "Frozen backbone (Phase 5)"
+        lines.append(
+            f"| {variant} | {test_set} | {row['Test loss']:.4f} | "
+            f"{row['Test accuracy'] * 100:.2f} % | {row['F1-score (macro)']:.4f} | "
+            f"{row['AUC (macro, one-vs-rest)']:.4f} | "
+            f"{row['Top-5 accuracy'] * 100:.2f} % |")
+    return header + "\n".join(lines) + "\n"
+
+
 def _summary_text(run_info, comparison) -> str:
     lines = [
         "Bonus - partial fine-tuning of the transferred model (sweep)",
@@ -506,6 +528,8 @@ def run_finetune_sweep(phase3_dir=None, phase5_dir=None, device=None, seed=None,
 
     if save_outputs:
         comparison.to_csv(out_dir / "comparison.csv", index=False)
+        (out_dir / "comparison.md").write_text(comparison_markdown(comparison),
+                                               encoding="utf-8")
         fig.savefig(out_dir / "comparison.png", dpi=150, bbox_inches="tight")
         (out_dir / "run_info.json").write_text(
             json.dumps(_jsonable(run_info), indent=2), encoding="utf-8")

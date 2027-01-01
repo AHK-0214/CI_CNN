@@ -1619,7 +1619,7 @@ the comparison is directly comparable. The differences from Phase 5 are:
 
 ## Results
 
-<!-- TODO(after the Colab run): fill this table from outputs/phase5/finetune/comparison.csv -->
+<!-- Paste the rows of outputs/phase5/finetune/comparison.md here after the Colab run -->
 
 | Variant | Test set | Test loss | Accuracy | Macro F1 | Macro AUC | Top-5 |
 |---|---|---:|---:|---:|---:|---:|
@@ -1864,9 +1864,9 @@ follows from the table and our code:
   `misclassified.png`, `misclassified_reference.png`, `test_predictions.csv`),
   `comparison_original_vs_processed.csv`,
   `comparison.png`, `run_info.json`, `summary.txt`.
-  `outputs/phase5/finetune/` (bonus) — `comparison.csv` and `comparison.png` (frozen backbone vs
-  every fine-tuned variant on both test sets), `run_info.json`, `summary.txt`, and one directory per
-  variant (`ft_last1/`, `ft_last2/`) with `training_history.csv`, `training_curves.png`,
+  `outputs/phase5/finetune/` (bonus) — `comparison.csv`, `comparison.png` and
+  `comparison.md` (ready-to-paste Markdown table), `run_info.json`, `summary.txt`, and one directory
+  per variant (`ft_last1/`, `ft_last2/`) with `training_history.csv`, `training_curves.png`,
   `best_model.pt`, `last_checkpoint.pt`, `finetuned_model.pt`, `architecture.txt`, plus
   `original/` and `processed/` test evaluations (`metrics.csv`, `per_class_metrics.csv`,
   `top_confusions.csv`, `confusion_matrix*.csv`/`.png`, `roc_curves.png`, `sample_predictions.png`,

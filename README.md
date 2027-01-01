@@ -292,7 +292,8 @@ metrics).
   result (`outputs/phase5/finetune/comparison.csv` + `comparison.png`).
 * Outputs live in `outputs/phase5/finetune/` (`<variant>/` per run with its own history, curves,
   `finetuned_model.pt`, `original/` + `processed/` test artifacts, plus the sweep-level
-  `comparison.*`, `run_info.json` and `summary.txt`). The notebook loads them through
+  `comparison.*` — `comparison.csv`, `comparison.png` and a ready-to-paste
+  `comparison.md` Markdown table for the report — `run_info.json` and `summary.txt`). The notebook loads them through
   `src.artifacts.load_finetune_outputs()` when `RERUN_TRAINING = False`, so the bonus section
   displays without retraining (if `outputs/phase5/finetune/` is not in the restored snapshot, that
   notebook cell runs the sweep instead — about 20–30 min on a Colab GPU, i.e. 2 variants × ≤ 60
