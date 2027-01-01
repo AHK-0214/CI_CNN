@@ -186,6 +186,69 @@ def _circle_mask(size) -> Image.Image:
 # ---------------------------------------------------------------------------
 # Model loading
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Public Figures (50-class) twin model - a finer-grained alternative
+# ---------------------------------------------------------------------------
+def load_public_twin_model(phase3_dir=None, device=None):
+    """
+    Load the saved Phase 3 model (50 Public Figures identities, 94 % accurate).
+
+    The 11-class celebrity head was trained on so few people that any uploaded
+    face gets squeezed into 11 forced buckets (mean top-1 confidence ~32 %).
+    For a finer-grained "which famous person do I look like?" answer, the saved
+    Phase 3 ``ImprovedCNN`` (``E2_no_dropout``, 50 classes, 94.17 % test
+    accuracy on Public Figures) can rank a photo against 50 identities instead.
+    The output is still a closed-set ranking over famous people - not a general
+    face-similarity measure - but a much larger one.
+
+    Returns ``(model, meta)`` with the 50 class names in label order.
+    """
+    dev = get_device(config.PHASE5_DEVICE if device is None else device)
+    from .artifacts import find_phase3_output_dir
+    p3 = find_phase3_output_dir(phase3_dir)
+    ckpt_path = p3 / "best_model.pt"
+    if not ckpt_path.is_file():
+        raise FileNotFoundError(
+            f"Saved Phase 3 model weights not found: {ckpt_path}. "
+            "Run `python -m src.phase3` first.")
+
+    ckpt = torch.load(ckpt_path, map_location=dev, weights_only=False)
+    state = ckpt["model_state_dict"]
+    ckpt_cfg = ckpt.get("config", {}) or {}
+    lin_keys = [k for k in state
+                if k.startswith("classifier.") and k.endswith(".weight")]
+    if not lin_keys:
+        raise ValueError(f"No classifier weights found in {ckpt_path}")
+    num_classes = int(state[lin_keys[0]].shape[0])
+    dropout = float(ckpt_cfg.get("dropout", 0.0))
+
+    model = ImprovedCNN(num_classes=num_classes, dropout=dropout)
+    model.load_state_dict(state)
+    model.to(dev)
+    model.eval()
+    for param in model.parameters():
+        param.requires_grad = False
+
+    classes = data.public_figures_classes()
+    if len(classes) != num_classes:
+        raise ValueError(
+            f"Phase 3 model has {num_classes} classes but "
+            f"{len(classes)} Public Figures folders were found "
+            f"({config.PUBLIC_FIGURES_DIR}).")
+    meta = {
+        "phase3_dir": str(p3),
+        "checkpoint_path": str(ckpt_path),
+        "num_classes": num_classes,
+        "classes": classes,
+        "dropout": dropout,
+        "best_experiment": ckpt_cfg.get("name"),
+        "best_epoch": int(ckpt.get("epoch", 0)),
+        "best_val_acc": float(ckpt.get("val_accuracy", float("nan"))),
+        "device": str(dev),
+    }
+    return model, meta
+
+
 def load_twin_model(phase5_dir=None, device=None):
     """
     Load the saved Phase 5 transfer model (frozen backbone + 11-class head).
@@ -371,21 +434,36 @@ def analyze_face(image, model, class_names, mtcnn=None, device=None,
 # ---------------------------------------------------------------------------
 # Reference photos
 # ---------------------------------------------------------------------------
-def reference_image_path(class_name, split=None) -> str:
+def reference_image_path(class_name, split=None, root=None, prefer_large=True) -> str:
     """
-    Deterministic reference photo for *class_name* (a celebrity).
+    Deterministic reference photo for *class_name* (a celebrity or a Public
+    Figure).
 
-    Uses the **train** split when *split* is given (so the reference is not a
+    Prefers the highest-resolution image (Public Figures photos are small);
+    uses the **train** split when *split* is given (so the reference is not a
     test image), falling back to the first image of the class folder.
     """
+    root = config.CELEBRITY_FACES_DIR if root is None else root
+    if isinstance(split, str):
+        split = None                    # split names ("train"/"test") are only
+                                        # hints for class_reference_image below
     if split is not None and class_name in split["class_to_idx"]:
         idx = int(split["class_to_idx"][class_name])
         paths = [p for p, label in zip(split["X_train"], split["y_train"])
                  if int(label) == idx]
         if paths:
+            if prefer_large:
+                sizes = []
+                for p in paths:
+                    try:
+                        with Image.open(p) as im:
+                            sizes.append((im.width * im.height, p))
+                    except Exception:
+                        continue
+                if sizes:
+                    return str(max(sizes)[1])
             return str(paths[len(paths) // 2])
-    path = data.class_reference_image(class_name, root=config.CELEBRITY_FACES_DIR,
-                                      split="train")
+    path = data.class_reference_image(class_name, root=root, split="train")
     if path is None:
         raise FileNotFoundError(
             f"No reference image found for {class_name!r} under "
@@ -393,22 +471,25 @@ def reference_image_path(class_name, split=None) -> str:
     return str(path)
 
 
-def reference_face(class_name, split=None, size=600) -> Image.Image:
+def reference_face(class_name, split=None, size=600, root=None) -> Image.Image:
     """Square, face-friendly reference portrait for the certificate."""
-    return _square(reference_image_path(class_name, split=split), size)
+    return _square(reference_image_path(class_name, split=split, root=root), size)
 
 
 # ---------------------------------------------------------------------------
 # Twin Certificate + side-by-side card (PIL, no matplotlib needed)
 # ---------------------------------------------------------------------------
 def render_certificate(face, reference, class_name, score, caption,
-                       second_class=None, second_score=None) -> Image.Image:
+                       second_class=None, second_score=None,
+                       num_classes=11, model_label=None) -> Image.Image:
     """
     The shareable "Twin Certificate" card.
 
     Left circle: the user's cropped face, right circle: the celebrity reference,
     with the match percentage, the auto-generated caption and a runner-up line.
     Pure Pillow drawing so it works in a notebook, a Gradio app and a CLI alike.
+    ``num_classes`` / ``model_label`` adapt the small print to the ranking model
+    (11 celebrities from Phase 5 or the 50 Public Figures from Phase 3).
     """
     width, height = 1200, 760
     canvas = Image.new("RGB", (width, height), _CERT_BG)
@@ -422,7 +503,7 @@ def render_certificate(face, reference, class_name, score, caption,
     _draw_center(draw, width / 2, 74, "CELEBRITY TWIN CERTIFICATE",
                  _load_font(44, bold=True), _CERT_INK)
     _draw_center(draw, width / 2, 136,
-                 "Faces Celebrity - 11-class transfer model (Phase 5)",
+                 model_label or f"Faces Celebrity - {num_classes}-class model (Phase 5)",
                  _load_font(19), _CERT_MUTED)
 
     radius = 148
@@ -476,8 +557,8 @@ def render_certificate(face, reference, class_name, score, caption,
         _draw_center(draw, width / 2, 678, extra, _load_font(17), _CERT_MUTED)
 
     _draw_center(draw, width / 2, 700,
-                 "For entertainment only - the closest of 11 identities, "
-                 "not a measure of real facial similarity.",
+                 f"For entertainment only - the closest of {num_classes} "
+                 "identities, not a measure of real facial similarity.",
                  _load_font(14), _CERT_MUTED)
     return canvas
 
@@ -806,7 +887,8 @@ def run_celebrity_twin_demo(phase5_dir=None, device=None, seed=None,
         cert = render_certificate(
             res["face"], references[top_class], top_class, res["top_score"],
             res["caption"], second_class=res["second_class"],
-            second_score=res["second_score"])
+            second_score=res["second_score"],
+            num_classes=meta["num_classes"])
         certificates.append(cert)
         rows.append(_prediction_row(sample, res))
         gallery_rows.append({
@@ -964,6 +1046,11 @@ def build_demo(phase5_dir=None, device=None, examples=None, share=None):
 
     model, meta = load_twin_model(phase5_dir=phase5_dir, device=device)
     class_names = list(meta["classes"])
+    num_classes = int(meta["num_classes"])
+    model_label = (f"Faces Celebrity - {num_classes}-class transfer model (Phase 5)"
+                   if num_classes == 11 else
+                   f"{meta.get('source_experiment') or 'transfer model'} - "
+                   f"{num_classes}-class model")
     dev = meta["device"]
     mtcnn = build_mtcnn(device=dev)
     split = data.split_celebrity_faces(seed=config.SEED)
@@ -989,7 +1076,9 @@ def build_demo(phase5_dir=None, device=None, examples=None, share=None):
         cert = render_certificate(res["face"], reference, res["top_class"],
                                   res["top_score"], res["caption"],
                                   second_class=res["second_class"],
-                                  second_score=res["second_score"])
+                                  second_score=res["second_score"],
+                                  num_classes=num_classes,
+                                  model_label=model_label)
         verdict = (f"{res['caption']}  "
                    f"({res['top_score'] * 100:.1f}% top match, "
                    f"{res['band']} confidence)")
