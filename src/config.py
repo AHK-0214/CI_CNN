@@ -179,6 +179,21 @@ PHASE5_MARGIN_DIR = "margin_experiment"
 PHASE5_FRAMING_SAMPLE_PER_CLASS = 2  # PF test images per class for box-coverage stats
 PHASE5_MARGIN_EXAMPLES = 4           # test images shown across margins in the figure
 
+# ---- Bonus feature: "Celebrity Twin" (playful demo on top of Phase 5) ------
+# Uploads any photo, runs the Phase 5 MTCNN pipeline + the fine-tuned 11-class
+# transfer model, and returns the ranked "which celebrity do I look like"
+# probabilities plus a shareable certificate.  This is a demo/packaging layer:
+# it reuses the saved Phase 5 model and detector, it does not train anything.
+PHASE5_TWIN_DIR = "celebrity_twin"        # outputs sub-directory
+PHASE5_TWIN_TOP_K = 3                     # classes shown in the ranking
+PHASE5_TWIN_HIGH_CONFIDENCE = 0.70        # > 70% top-1 -> "uncanny resemblance"
+PHASE5_TWIN_MEDIUM_CONFIDENCE = 0.40      # 40-70% -> "strong vibes, hint of ..."
+PHASE5_TWIN_N_USERS = 6                   # unseen "user photos" in the demo run
+PHASE5_TWIN_N_CELEBRITIES = 2             # held-out celebrity test photos as a sanity check
+PHASE5_TWIN_CONSISTENCY_LIMIT = None      # test images scored for the consistency table
+                                          # (None = the whole test split)
+PHASE5_TWIN_GRADIO_SHARE = False          # default for `python -m src.celebrity_twin --app`
+
 # Bonus experiment: partial fine-tuning.  The assignment's frozen-backbone
 # transfer trains only the new 11-class head (linear probing); here the last
 # convolutional block(s) are additionally unfrozen and fine-tuned together with

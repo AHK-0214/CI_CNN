@@ -766,3 +766,105 @@ def plot_transfer_comparison(df, metrics, title="", figsize=(11, 4.6)):
     ax.grid(axis="y", alpha=0.25)
     fig.tight_layout()
     return fig
+
+# ---------------------------------------------------------------------------
+# Bonus "Celebrity Twin" plots
+# ---------------------------------------------------------------------------
+def _twin_sorted(probabilities, top_k=None):
+    """``{class: prob}`` (or pairs) -> ``[(class, prob), ...]`` sorted descending."""
+    items = (list(probabilities.items()) if isinstance(probabilities, dict)
+             else list(probabilities))
+    items = sorted(((str(c), float(p)) for c, p in items),
+                   key=lambda kv: kv[1], reverse=True)
+    return items if top_k is None else items[:int(top_k)]
+
+
+def plot_twin_ranking(probabilities, title="", top_k=3, figsize=(5.4, 2.3),
+                      highlight=None, color="#4c72b0"):
+    """
+    Horizontal bar chart of the top-*top_k* class probabilities.
+
+    *probabilities* is a ``{class_name: probability}`` mapping (or a list of
+    ``(class_name, probability)`` pairs); *highlight* optionally colours one
+    class differently (e.g. the true identity of a test image).
+    """
+    items = _twin_sorted(probabilities, top_k=top_k)
+    items = items[::-1]                      # best on top
+    labels = [c for c, _ in items]
+    values = [p for _, p in items]
+    colors = ["#dd8452" if (highlight is not None and c == highlight) else color
+              for c in labels]
+    fig, ax = plt.subplots(figsize=figsize)
+    ax.barh(np.arange(len(items)), values, color=colors, height=0.62)
+    for yi, v in zip(np.arange(len(items)), values):
+        ax.text(min(v + 0.01, max(values) * 1.04), yi, f"{v * 100:.1f}%",
+                va="center", fontsize=8)
+    ax.set_yticks(np.arange(len(items)))
+    ax.set_yticklabels([c if len(c) <= 22 else c[:20] + "..." for c in labels],
+                       fontsize=8)
+    ax.set_xlim(0.0, max(0.5, max(values) * 1.22))
+    ax.set_xlabel("softmax probability")
+    ax.set_title(title, fontsize=9)
+    ax.grid(axis="x", alpha=0.25)
+    fig.tight_layout()
+    return fig
+
+
+def plot_twin_rankings_grid(rows, ncols=3, title="", top_k=3):
+    """
+    Grid of small top-*top_k* bar charts - one panel per uploaded photo.
+
+    Each row is a dict with ``title``, ``probabilities`` and an optional
+    ``highlight`` (class name drawn in a different colour).
+    """
+    rows = list(rows)
+    n = len(rows)
+    ncols = max(1, min(int(ncols), max(n, 1)))
+    nrows = int(np.ceil(n / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(ncols * 4.4, nrows * 2.5))
+    axes = np.atleast_2d(axes).reshape(nrows, ncols)
+    for i, ax in enumerate(axes.ravel()):
+        ax.axis("off")
+        if i >= n:
+            continue
+        items = _twin_sorted(rows[i]["probabilities"], top_k=top_k)[::-1]
+        labels = [c for c, _ in items]
+        values = [p for _, p in items]
+        highlight = rows[i].get("highlight")
+        colors = ["#dd8452" if (highlight is not None and c == highlight) else "#4c72b0"
+                  for c in labels]
+        ax.barh(np.arange(len(items)), values, color=colors, height=0.62)
+        for yi, v in zip(np.arange(len(items)), values):
+            ax.text(v + max(values) * 0.02, yi, f"{v * 100:.1f}%",
+                    va="center", fontsize=7.5)
+        ax.set_yticks(np.arange(len(items)))
+        ax.set_yticklabels(labels, fontsize=7.5)
+        ax.set_xlim(0.0, max(0.45, max(values) * 1.25))
+        ax.tick_params(axis="x", labelsize=6.5)
+        ax.set_title(str(rows[i].get("title", "")), fontsize=8)
+        ax.grid(axis="x", alpha=0.25)
+        ax.axis("on")
+    fig.suptitle(title, fontsize=12)
+    fig.tight_layout()
+    return fig
+
+
+def plot_twin_certificates(certificates, titles=None, ncols=2, title=""):
+    """Grid of "Twin Certificate" cards (PIL images or numpy arrays)."""
+    certificates = list(certificates)
+    n = len(certificates)
+    ncols = max(1, min(int(ncols), max(n, 1)))
+    nrows = int(np.ceil(n / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(ncols * 5.6, nrows * 3.7))
+    axes = np.atleast_2d(axes).reshape(nrows, ncols)
+    titles = list(titles or [])
+    for i, ax in enumerate(axes.ravel()):
+        ax.axis("off")
+        if i >= n:
+            continue
+        ax.imshow(np.asarray(certificates[i]))
+        if i < len(titles):
+            ax.set_title(str(titles[i]), fontsize=9)
+    fig.suptitle(title, fontsize=12)
+    fig.tight_layout()
+    return fig

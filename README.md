@@ -25,6 +25,8 @@ src/
   phase4.py    # Phase 4 — model interpretation: filters, feature maps, Grad-CAM, occlusion sensitivity
   phase5.py    # Phase 5 — transfer learning (frozen backbone + new head) & MTCNN face detection
   finetune.py  # Bonus — partial fine-tuning: unfreeze the last conv block(s) + head (sweep)
+  celebrity_twin.py  # Bonus — "Celebrity Twin": rank any photo against the 11 celebrities
+                     #         (MTCNN + Phase 5 model, Gradio app, Twin Certificate)
 notebooks/
   project_colab.ipynb        # clones the repo and runs Phases 1-5 on Colab (with a snapshot / retrain switch)
 data/          # datasets (not in git - ~366 MB)
@@ -62,6 +64,8 @@ python -m src.phase3          # Phase 3: six tuning configurations with unified 
 python -m src.phase4          # Phase 4: interpret saved Phase 3 model (no retraining)
 python -m src.phase5          # Phase 5: transfer learning + MTCNN face detection (needs facenet-pytorch)
 python -m src.finetune        # Bonus: partial fine-tuning of the Phase 5 transfer model
+python -m src.celebrity_twin  # Bonus: "Celebrity Twin" demo artifacts (needs the Phase 5 model)
+python -m src.celebrity_twin --app   # Bonus: interactive Gradio app (pip install gradio)
 ```
 
 Phase 1 outputs (tables as `.csv`, figures as `.png`, split indices as `.csv`) are written to
@@ -299,6 +303,41 @@ metrics).
   notebook cell runs the sweep instead — about 20–30 min on a Colab GPU, i.e. 2 variants × ≤ 60
   epochs on 840 images); `python -m src.finetune` resumes finished variants from their own
   checkpoints (`--no-resume` retrains, `--variants ft_last2` runs a subset).
+
+## Bonus — "Celebrity Twin" (playful demo on top of Phase 5)
+
+`src/celebrity_twin.py` turns the Phase 5 model into a small feature: upload **any** photo and it
+answers *"which of the 11 celebrities do I look like?"* — with the whole softmax breakdown instead
+of a single label. It trains nothing: it reuses the saved `outputs/phase5/transfer_model.pt` and the
+same MTCNN preprocessing as Phase 5 (main face → 25 % margin crop → 224 × 224).
+
+* **Pipeline** (`analyze_face`): MTCNN detects the largest face, the crop goes through the frozen
+  backbone + 11-class head, and `torch.softmax` gives a probability per celebrity. The ranked
+  top-3 is displayed as bars/percentages (never just `argmax`).
+* **Verdict text** (`twin_caption`): > 70 % top-1 → *"Uncanny resemblance to X!"*; 40–70 % →
+  *"Strong X vibes, with a hint of Y."*; < 40 % → *"You're a unique blend — no strong match, but
+  closest to X."*
+* **Twin Certificate** (`render_certificate`, pure Pillow): a shareable 1200 × 760 card with the
+  user's cropped face, the celebrity reference photo, the match percentage, the caption and a
+  runner-up line — so the demo has a visual deliverable.
+* **Gradio app** (`build_demo`, `python -m src.celebrity_twin --app [--share]`): upload / webcam
+  photo → verdict, `gr.Label` top-3 breakdown, detected-face-vs-top-match card and the certificate.
+  `gradio` is optional and imported lazily (`pip install gradio`), like `facenet-pytorch`.
+* **Report artifacts** (`python -m src.celebrity_twin`, written to
+  `outputs/phase5/celebrity_twin/`): `twins_pipeline.png` (input → detected/cropped face),
+  `twins_rankings.png` (top-3 bar chart per demo photo), `certificates.png` + individual
+  `certificates/*.png`, `references/*.png`, `twins_predictions.csv`, and the honest
+  `twins_consistency.csv` / `twins_test_predictions.csv` from re-running the exact upload pipeline
+  on the whole Celebrity Faces test split (how often the top-1 twin is the true identity, mean
+  top-1 confidence, mean top1–top2 margin). Demo "user photos" are Public Figures test identities
+  (people outside the 11 classes) plus two held-out celebrity test images as a sanity check.
+* The notebook loads the saved artifacts through `src.artifacts.load_celebrity_twin_outputs()` when
+  `RERUN_TRAINING = False` (no model, no MTCNN needed) and runs the demo otherwise; `--image me.jpg`
+  scores a single photo from the CLI.
+* Honest limitation (documented in the report): the output is always relative to the same 11
+  identities the head was trained on, so it is a ranking within a tiny closed set, not a general
+  face-similarity measure. Lighting, pose and image quality change MTCNN's crop and therefore the
+  prediction, and the transfer model itself is only ~42 % accurate on those 11 people.
 
 ## Phases
 

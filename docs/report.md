@@ -12,8 +12,9 @@ loads the saved snapshot (`outputs/phase1`, `outputs/phase2`, `outputs/phase3`, 
 Phase 4 model interpretation always reuses the saved Phase 3 checkpoint and never retrains, and Phase 5
 reuses the saved Phase 3 checkpoint to train only a new classifier head. With
 `RERUN_TRAINING = True` the notebook resumes or re-runs the training modules. The notebook also
-contains an optional **bonus** section (partial fine-tuning of the Phase 5 transfer model, produced by
-`src/finetune.py`); it is documented at the end of the Phase 5 part of this report. Re-running the
+contains optional **bonus** sections (partial fine-tuning of the Phase 5 transfer model, produced by
+`src/finetune.py`, and the "Celebrity Twin" demo, produced by `src/celebrity_twin.py`); they are
+documented after the Phase 5 part of this report. Re-running the
 notebook regenerates every number and figure used here. The project repository is <https://github.com/AHK-0214/CI_CNN>.
 
 ---
@@ -1659,6 +1660,106 @@ original-vs-MTCNN effect.
 
 ---
 
+# Bonus — "Celebrity Twin" (playful demo on top of Phase 5)
+
+## Motivation and what it adds
+
+After Phase 5 the project already owns everything needed for a small creative feature: an MTCNN
+pipeline that finds and crops the main face in *any* photo, and a fine-tuned 11-class transfer
+model. **"Celebrity Twin"** packages the two into a demo: the user uploads any photo (their own, a
+friend's, a webcam snapshot) and the system answers *"which of the 11 celebrities do you resemble
+most?"* — not with a single `argmax` label but with the **full softmax probability vector** over
+the 11 identities, presented as a ranked list. The feature trains nothing new
+(`src/celebrity_twin.py`); it reuses `outputs/phase5/transfer_model.pt` and the exact Phase 5
+detection parameters (`thresholds=[0.6, 0.7, 0.7]`, largest box, 25 % margin), so a user photo goes
+through precisely the preprocessing the model was evaluated with.
+
+## How the pipeline works
+
+1. **Input** — any image (file, webcam frame in the app, notebook path).
+2. **Face detection** — MTCNN locates faces; the main one is chosen by largest box area (ties
+   broken by detector probability), cropped with the 25 % margin and resized to 224 × 224 — the
+   identical transform of the MTCNN-processed dataset. If no face is found, the resized original is
+   used and the user is told (the same fallback Phase 5 used for 1 of 1,200 images).
+3. **Inference** — the crop goes through the frozen Phase 3 backbone + trained head and
+   `torch.softmax` turns the logits into a probability per celebrity.
+4. **Presentation** — the top-3 is shown as a ranked bar chart (`gr.Label` in the app,
+   `twins_rankings.png` in the artifacts), plus a **side-by-side card** of the detected face and
+   the celebrity reference photo.
+
+A **verdict caption** is generated from the confidence of the top-1 score:
+
+| Top-1 probability | Caption |
+|---|---|
+| > 70 % | "Uncanny resemblance to X!" |
+| 40–70 % | "Strong X vibes, with a hint of Y." |
+| < 40 % | "You're a unique blend — no strong match, but closest to X." |
+
+And each result is rendered as a shareable **"Twin Certificate"**: a 1200 × 760 card (drawn with
+Pillow, no browser needed) with the user's cropped face and the celebrity reference photo in gold
+circles, the match percentage, the confidence band, the caption and a runner-up line
+(`certificates/*.png`, grid in `certificates.png`). An interactive **Gradio app**
+(`python -m src.celebrity_twin --app`, optionally `--share` for a public link) wraps the same
+function: upload/webcam photo → verdict + top-3 probability bars + comparison card + certificate.
+`gradio` is an optional dependency imported lazily, like `facenet-pytorch`.
+
+## Demo results (`outputs/phase5/celebrity_twin/`)
+
+Because no external user photos are available at report time, the demo uses **Public Figures test
+images** — real faces of people outside the 11 classes, the closest available stand-in for "a user
+uploads their own photo" — plus two held-out Celebrity Faces test images as a sanity check. Eight
+example outputs (seed 429, `twins_predictions.csv`):
+
+| Photo | Type | True identity | Top match | Match | Runner-up |
+|---|---|---|---|---:|---|
+| `264.jpg` | unseen identity | Miley Cyrus | Scarlett Johansson | 28.0 % | Angelina Jolie (24.2 %) |
+| `59_copy4_index177.jpg` | unseen identity | Renee Zellweger | Scarlett Johansson | 34.2 % | Megan Fox (25.3 %) |
+| `92_copy5_index342.jpg` | unseen identity | Kate Winslet | Scarlett Johansson | 42.1 % | Natalie Portman (38.6 %) |
+| `8.jpg` | unseen identity | Colin Farrell | Tom Hanks | 28.2 % | Sandra Bullock (20.1 %) |
+| `0.jpg` | unseen identity | Nicole Kidman | Natalie Portman | 36.5 % | Scarlett Johansson (30.4 %) |
+| `74.jpg` | unseen identity | Cristiano Ronaldo | Natalie Portman | 60.6 % | Scarlett Johansson (12.5 %) |
+| `051_2505e244.jpg` | held-out celebrity test | Johnny Depp | Scarlett Johansson | 20.1 % | Robert Downey Jr (11.3 %) |
+| `038_254f6d4c.jpg` | held-out celebrity test | Sandra Bullock | Angelina Jolie | 33.3 % | Natalie Portman (22.7 %) |
+
+![Celebrity Twin demo pipeline: input photos and their MTCNN crops](../outputs/phase5/celebrity_twin/twins_pipeline.png)
+
+![Celebrity Twin top-3 match breakdown per demo photo](../outputs/phase5/celebrity_twin/twins_rankings.png)
+
+![Celebrity Twin shareable certificates](../outputs/phase5/celebrity_twin/certificates.png)
+
+## Honest consistency check — is the top match ever the right person?
+
+The fun output must not hide the model's real behaviour, so the *exact upload pipeline* was re-run
+on the whole Celebrity Faces test split (180 images, `twins_consistency.csv` /
+`twins_test_predictions.csv`):
+
+* the top-1 "twin" equals the true identity for **76 / 180 images (42.22 %)** — identical to the
+  Phase 5 processed test accuracy (as it must be: same images, same crops, same model, `argmax` of
+  the same softmax), against a 9.09 % chance level;
+* the mean top-1 confidence is only **32.33 %** with a mean top1–top2 margin of **12.74 pp** —
+  i.e. the typical verdict lands in the "unique blend" band, which is why the caption thresholds
+  were calibrated the way they were;
+* per class, the twin is reliable for Scarlett Johansson (80.0 %), Denzel Washington and Tom Hanks
+  (73.3 %) and Natalie Portman (60.0 %), but Brad Pitt and Sandra Bullock are **never** the top
+  match (F1 ≈ 0 in Phase 5 as well) — they get absorbed by the Scarlett Johansson / Natalie
+  Portman attractors documented in Phase 5.
+
+## Limitations (worth stating even for a fun feature)
+
+* **Closed set.** The "closest match" is only ever relative to the same 11 identities the head was
+  trained on — this is a ranking within a tiny fixed set, not a general face-similarity system. An
+  uploaded face that resembles nobody in the dataset still gets a forced 100 %-summing ranking.
+* **The base model is weak.** The transfer model is only ~42 % accurate on those 11 people, so a
+  "31 % match" for a Brad Pitt photo (see the certificate example) is the model honestly saying it
+  is unsure; the confidence bands make that visible instead of hiding it behind a bare label.
+* **Preprocessing sensitivity.** Lighting, pose, image quality, multiple faces and occlusions
+  change MTCNN's crop (or trigger the no-face fallback), and the prediction follows the crop.
+* **Not a similarity measure.** The percentages are class probabilities of a 11-way classifier, not
+  metric embeddings (e.g. FaceNet distances); they should be read as a lighthearted demo output,
+  which the certificate footer states explicitly.
+
+---
+
 # Discussion — comparison with ImageNet ILSVRC (2012–2014)
 
 The lecture slide *RESULTS* reports the ILSVRC image-classification results for 2012–2014. The task
@@ -1830,7 +1931,10 @@ follows from the table and our code:
   `python -m src.phase5` runs Phase 5 (transfer learning + MTCNN face detection) from the saved
   `outputs/phase3/best_model.pt` (or `--phase3-dir <dir>`) and writes `outputs/phase5/`; options
   include `--output-dir`, `--processed-dir`, `--device`, `--epochs`, `--skip-detection`,
-  `--force-detection`, `--no-resume` and `--no-save`.
+  `--force-detection`, `--no-resume` and `--no-save`. `python -m src.celebrity_twin` runs the bonus
+  "Celebrity Twin" demo from the saved Phase 5 model (no training; options `--phase5-dir`,
+  `--output-dir`, `--device`, `--margin`, `--users`, `--celebrities`, `--consistency-limit`,
+  `--no-consistency`, `--image <file>` for a single photo, `--app [--share]` for the Gradio app).
 * **Seed:** `SEED = 429` in `src/config.py` is used for every split, model initialisation and
   training run; Phase 4 also uses it to select the interpreted test images deterministically from
   the saved Phase 3 predictions, and Phase 5 uses it for the Celebrity Faces split, the classifier-
@@ -1871,6 +1975,10 @@ follows from the table and our code:
   `original/` and `processed/` test evaluations (`metrics.csv`, `per_class_metrics.csv`,
   `top_confusions.csv`, `confusion_matrix*.csv`/`.png`, `roc_curves.png`, `sample_predictions.png`,
   `misclassified*.png`, `test_predictions.csv`).
+  `outputs/phase5/celebrity_twin/` (bonus "Celebrity Twin") — `twins_pipeline.png`,
+  `twins_rankings.png`, `certificates.png` + `certificates/*.png` (one shareable card per demo
+  photo), `references/*.png`, `twins_predictions.csv`, `twins_consistency.csv`,
+  `twins_test_predictions.csv`, `run_info.json`, `summary.txt`, `summary.md`.
 * **Data:** `data/Public Figures` (50 classes, `<person>/{train,test}`) and `data/Celebrity Faces`
   (11 classes, used in Phase 5); the MTCNN-processed copy is written to
   `data/Celebrity Faces MTCNN/` with the same class/folder structure. The data archive and extracted

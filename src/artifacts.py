@@ -899,6 +899,61 @@ def _e2_row_from_snapshot(candidate: Path):
     return None
 
 
+# ---------------------------------------------------------------------------
+# Bonus loader: "Celebrity Twin" demo artifacts (torch-free)
+# ---------------------------------------------------------------------------
+def load_celebrity_twin_outputs(out_dir=None) -> dict:
+    """Load the saved "Celebrity Twin" demo results without running the model."""
+    base = Path(config.PHASE5_OUTPUT_DIR if out_dir is None else out_dir)
+    out = (base if base.name == config.PHASE5_TWIN_DIR
+           else base / config.PHASE5_TWIN_DIR)
+    out = _require_dir(out, out, 'bonus "Celebrity Twin"')
+    info = _read_json(out / "run_info.json")
+    predictions = _read_csv(out / "twins_predictions.csv")
+    consistency = (_read_csv(out / "twins_consistency.csv")
+                   if (out / "twins_consistency.csv").exists() else None)
+
+    figures = {}
+    for name, path in (
+        ("twins_pipeline", out / "twins_pipeline.png"),
+        ("twins_rankings", out / "twins_rankings.png"),
+        ("certificates", out / "certificates.png"),
+    ):
+        if path.exists():
+            figures[name] = _load_image(path)
+    if not figures:
+        raise FileNotFoundError(f'Missing "Celebrity Twin" figures in {out}')
+
+    overall = info.get("consistency", {}) or {}
+    model = info.get("model", {}) or {}
+    summary_text = "\n".join([
+        'Bonus "Celebrity Twin" - summary (loaded from saved snapshot)',
+        f"Model                  : {model.get('num_classes')}-class Phase 5 "
+        "transfer model (head trained on the frozen Phase 3 backbone)",
+        f"Checkpoint             : {model.get('checkpoint_path')}",
+        f"Pipeline               : MTCNN main face -> margin "
+        f"{(info.get('mtcnn', {}) or {}).get('margin')} crop -> 224x224 -> "
+        f"softmax over {model.get('num_classes')} classes",
+        f"Demo photos            : {len(predictions)}",
+        (f"Top-1 twin correct     : {int(overall.get('Top-1 correct', 0))}/"
+         f"{int(overall.get('Images', 0))} test images "
+         f"({float(overall.get('Top-1 rate', float('nan'))) * 100:.2f}%, "
+         "chance 9.09%)"
+         if overall else "Top-1 twin correct     : not evaluated"),
+        f"Outputs                : {out}",
+    ])
+
+    return {
+        "predictions": predictions,
+        "consistency": consistency,
+        "figures": figures,
+        "run_info": info,
+        "summary_text": summary_text,
+        "output_dir": str(out),
+        "loaded_from_snapshot": True,
+    }
+
+
 def find_phase3_output_dir(preferred=None) -> Path:
     """Locate a saved final Phase 3 snapshot (Drive or local fallback).
 
