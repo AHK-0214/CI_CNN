@@ -24,6 +24,7 @@ src/
   phase3.py    # Phase 3 — improved CNN, hyperparameter tuning grid, comparison with Phase 2
   phase4.py    # Phase 4 — model interpretation: filters, feature maps, Grad-CAM, occlusion sensitivity
   phase5.py    # Phase 5 — transfer learning (frozen backbone + new head) & MTCNN face detection
+  finetune.py  # Bonus — partial fine-tuning: unfreeze the last conv block(s) + head (sweep)
 notebooks/
   project_colab.ipynb        # clones the repo and runs Phases 1-5 on Colab (with a snapshot / retrain switch)
 data/          # datasets (not in git - ~366 MB)
@@ -60,6 +61,7 @@ python -m src.phase2          # requires PyTorch; trains the baseline CNN
 python -m src.phase3          # Phase 3: six tuning configurations with unified early stopping
 python -m src.phase4          # Phase 4: interpret saved Phase 3 model (no retraining)
 python -m src.phase5          # Phase 5: transfer learning + MTCNN face detection (needs facenet-pytorch)
+python -m src.finetune        # Bonus: partial fine-tuning of the Phase 5 transfer model
 ```
 
 Phase 1 outputs (tables as `.csv`, figures as `.png`, split indices as `.csv`) are written to
@@ -266,6 +268,36 @@ final comparison table has two rows (Phase 2 baseline and the final Phase 3 mode
   before Phase 1/2 would have been nearly a no-op on Public Figures.
 * Discussion: fine-tuning the last convolutional block on Celebrity Faces (and/or standardising
   framing across both domains) is the natural next step rather than earlier MTCNN alone.
+
+## Bonus — partial fine-tuning of the transfer model
+
+`src/finetune.py` (run after Phase 5) takes the Phase 5 idea one step further: instead of keeping
+the whole backbone frozen (linear probing), the **last conv block(s) are unfrozen** and fine-tuned
+together with the new 11-class head on the Celebrity Faces train split. Nothing else changes, so the
+comparison with the frozen-backbone result is fair (same source checkpoint, same split seeds, same
+metrics).
+
+* **Sweep over how much to unfreeze** (`config.PHASE5_FT_VARIANTS`):
+  `ft_last1` = last conv block + head (≈ 298 k trainable params) and
+  `ft_last2` = last two conv blocks + head (≈ 520 k trainable params); everything earlier stays
+  frozen so the generic edge/texture layers are preserved and only the highest-level identity
+  features adapt.
+* **Discriminative learning rates**: `1e-4` for the unfrozen conv layers, `1e-3` for the new head
+  (a single LR either destroys the pretrained filters or under-trains the new head), Adam,
+  weight decay `1e-4`, head dropout `0.3`, light augmentation (the same Phase 3 transform) against
+  overfitting on the 840 training images, early stopping on `val_acc`
+  (`min_delta = 0.003`, `patience = 10`), best checkpoint restored.
+* **Evaluation**: every variant is evaluated on the **original** and the **MTCNN-processed** test
+  sets with the identical split, and compared row-by-row with the saved frozen-backbone Phase 5
+  result (`outputs/phase5/finetune/comparison.csv` + `comparison.png`).
+* Outputs live in `outputs/phase5/finetune/` (`<variant>/` per run with its own history, curves,
+  `finetuned_model.pt`, `original/` + `processed/` test artifacts, plus the sweep-level
+  `comparison.*`, `run_info.json` and `summary.txt`). The notebook loads them through
+  `src.artifacts.load_finetune_outputs()` when `RERUN_TRAINING = False`, so the bonus section
+  displays without retraining (if `outputs/phase5/finetune/` is not in the restored snapshot, that
+  notebook cell runs the sweep instead — about 20–30 min on a Colab GPU, i.e. 2 variants × ≤ 60
+  epochs on 840 images); `python -m src.finetune` resumes finished variants from their own
+  checkpoints (`--no-resume` retrains, `--variants ft_last2` runs a subset).
 
 ## Phases
 

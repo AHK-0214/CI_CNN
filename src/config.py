@@ -179,3 +179,29 @@ PHASE5_MARGIN_DIR = "margin_experiment"
 PHASE5_FRAMING_SAMPLE_PER_CLASS = 2  # PF test images per class for box-coverage stats
 PHASE5_MARGIN_EXAMPLES = 4           # test images shown across margins in the figure
 
+# Bonus experiment: partial fine-tuning.  The assignment's frozen-backbone
+# transfer trains only the new 11-class head (linear probing); here the last
+# convolutional block(s) are additionally unfrozen and fine-tuned together with
+# the head on Celebrity Faces, with a lower learning rate for the unfrozen conv
+# layers (standard fine-tuning practice) and light augmentation to control
+# overfitting on the 840 training images.  A small sweep over how much to
+# unfreeze answers "how much fine-tuning is worth it?".
+PHASE5_FT_DIR = "finetune"           # outputs sub-directory
+PHASE5_FT_UNFREEZE_BLOCKS = 1        # default when a call does not name a variant
+PHASE5_FT_VARIANTS = [
+    {"name": "ft_last1", "unfreeze_blocks": 1},
+    {"name": "ft_last2", "unfreeze_blocks": 2},
+]
+PHASE5_FT_EPOCHS = 60                # max epochs (early stopping applies too)
+PHASE5_FT_BATCH_SIZE = 32
+PHASE5_FT_LR = 1e-4                  # LR for the unfrozen conv layers
+PHASE5_FT_HEAD_LR = 1e-3             # LR for the new classifier head
+PHASE5_FT_WEIGHT_DECAY = 1e-4
+PHASE5_FT_DROPOUT = 0.3
+PHASE5_FT_AUGMENT = True             # light augmentation for the small train set
+PHASE5_FT_EARLY_STOPPING = {
+    "monitor": "val_acc",
+    "min_delta": 0.003,
+    "patience": 10,
+}
+

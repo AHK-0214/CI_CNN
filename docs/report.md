@@ -11,7 +11,9 @@ loads the saved snapshot (`outputs/phase1`, `outputs/phase2`, `outputs/phase3`, 
 `outputs/phase5`, or the Google Drive snapshot) and displays the same results without retraining;
 Phase 4 model interpretation always reuses the saved Phase 3 checkpoint and never retrains, and Phase 5
 reuses the saved Phase 3 checkpoint to train only a new classifier head. With
-`RERUN_TRAINING = True` the notebook resumes or re-runs the training modules. Re-running the
+`RERUN_TRAINING = True` the notebook resumes or re-runs the training modules. The notebook also
+contains an optional **bonus** section (partial fine-tuning of the Phase 5 transfer model, produced by
+`src/finetune.py`); it is documented at the end of the Phase 5 part of this report. Re-running the
 notebook regenerates every number and figure used here. The project repository is <https://github.com/AHK-0214/CI_CNN>.
 
 ---
@@ -1579,6 +1581,84 @@ copy used for the saved processed dataset).
 
 ---
 
+# Bonus — partial fine-tuning of the transferred model
+
+Phase 5 follows the assignment literally: the Phase 3 backbone stays **frozen** and only a new
+11-class head is trained (linear probing), which gives 33.33 % on the original Celebrity Faces test
+set and 42.22 % on the MTCNN-processed images. Question F concluded that the remaining error is a
+*feature/identity-domain gap*, so the natural next step is to let the highest-level features adapt.
+This bonus experiment does exactly that and measures how much it helps.
+
+## Method
+
+`src/finetune.py` (run after Phase 5, `python -m src.finetune`) starts from the same saved Phase 3
+checkpoint and the same Celebrity Faces split (seed 429, 840 / 180 / 180) as Phase 5, so every row of
+the comparison is directly comparable. The differences from Phase 5 are:
+
+* **Unfreezing**: everything is frozen first (exactly as in Phase 5), then the **last conv
+  block(s)** of the backbone are unfrozen, so only the highest-level identity features are adapted
+  while the generic edge/texture layers stay fixed.
+* **Discriminative learning rates**: the unfrozen conv layers use `lr = 1e-4` while the new head
+  uses `lr = 1e-3`. A single LR would either destroy the pretrained filters (too high for the conv
+  layers) or under-train the new head (too low for a freshly initialised layer).
+* **Regularisation against the small training set** (840 images): weight decay `1e-4`, head dropout
+  `0.3`, the Phase 3 training augmentation (horizontal flip, ±8° rotation, colour jitter) and early
+  stopping on `val_acc` (`min_delta = 0.003`, `patience = 10`, at most 60 epochs, best validation
+  checkpoint restored, selection on validation only).
+* **A small sweep over how much to unfreeze**, because *"how much fine-tuning is worth it?"* is the
+  obvious follow-up question:
+
+  | Variant | Trainable parameters | What is trained |
+  |---|---|---|
+  | `ft_last1` | ≈ 298 k | last conv block (128 → 256) + new 11-class head |
+  | `ft_last2` | ≈ 520 k | last two conv blocks (64 → 128, 128 → 256) + new 11-class head |
+
+* **Evaluation**: every variant is evaluated on both the **original** and the **MTCNN-processed**
+  test sets with the identical split, and compared with the saved frozen-backbone Phase 5 result
+  (`outputs/phase5/finetune/comparison.csv`, `comparison.png`).
+
+## Results
+
+<!-- TODO(after the Colab run): fill this table from outputs/phase5/finetune/comparison.csv -->
+
+| Variant | Test set | Test loss | Accuracy | Macro F1 | Macro AUC | Top-5 |
+|---|---|---:|---:|---:|---:|---:|
+| Frozen backbone (Phase 5) | original | 1.8872 | 33.33 % | 0.3003 | 0.8017 | 83.89 % |
+| Frozen backbone (Phase 5) | MTCNN | 1.7511 | 42.22 % | 0.3643 | 0.8613 | 86.11 % |
+| `ft_last1` | original | TODO | TODO | TODO | TODO | TODO |
+| `ft_last1` | MTCNN | TODO | TODO | TODO | TODO | TODO |
+| `ft_last2` | original | TODO | TODO | TODO | TODO | TODO |
+| `ft_last2` | MTCNN | TODO | TODO | TODO | TODO | TODO |
+
+![Frozen-backbone transfer vs partial fine-tuning](../outputs/phase5/finetune/comparison.png)
+
+## What to look for in the results
+
+* **The size of the gain versus the frozen probe.** Fine-tuning one block should raise test
+  accuracy far above the 42.22 % linear-probe ceiling — this is the single largest improvement
+  available in Phase 5, and it isolates *identity features* as the bottleneck rather than face
+  localisation (Question F already ruled out framing).
+* **Where the accuracy comes from.** Watch the classes that collapsed under the frozen probe
+  (Brad Pitt and Sandra Bullock at F1 0.000, Jennifer Lawrence 0.222 in the MTCNN evaluation): if
+  they recover, the unfrozen block learned the identity cues that the frozen features lacked, rather
+  than just amplifying the dominant Scarlett Johansson attractor.
+* **`ft_last1` vs `ft_last2`.** More unfrozen capacity can overfit 840 images; the variant with the
+  better *validation* curve is the one to report, and a validation–test gap that grows with capacity
+  is itself evidence about the size of the target dataset.
+* **Original vs MTCNN with fine-tuning.** The frozen model gained +8.89 pp from face cropping. If
+  fine-tuning closes most of that gap, it means the frozen features were the reason cropping helped
+  (the network could not ignore the background itself), which is a stronger conclusion than Phase 5
+  alone could support.
+
+## Caveats
+
+The fine-tuning runs are a single seed with 180 test images (one image = 0.56 pp), selected on
+validation accuracy only, so small differences between variants are noise; the conclusions to rely
+on are the large frozen-vs-fine-tuned gap and the direction (not the exact size) of the
+original-vs-MTCNN effect.
+
+---
+
 # Discussion — comparison with ImageNet ILSVRC (2012–2014)
 
 The lecture slide *RESULTS* reports the ILSVRC image-classification results for 2012–2014. The task
@@ -1784,6 +1864,13 @@ follows from the table and our code:
   `misclassified.png`, `misclassified_reference.png`, `test_predictions.csv`),
   `comparison_original_vs_processed.csv`,
   `comparison.png`, `run_info.json`, `summary.txt`.
+  `outputs/phase5/finetune/` (bonus) — `comparison.csv` and `comparison.png` (frozen backbone vs
+  every fine-tuned variant on both test sets), `run_info.json`, `summary.txt`, and one directory per
+  variant (`ft_last1/`, `ft_last2/`) with `training_history.csv`, `training_curves.png`,
+  `best_model.pt`, `last_checkpoint.pt`, `finetuned_model.pt`, `architecture.txt`, plus
+  `original/` and `processed/` test evaluations (`metrics.csv`, `per_class_metrics.csv`,
+  `top_confusions.csv`, `confusion_matrix*.csv`/`.png`, `roc_curves.png`, `sample_predictions.png`,
+  `misclassified*.png`, `test_predictions.csv`).
 * **Data:** `data/Public Figures` (50 classes, `<person>/{train,test}`) and `data/Celebrity Faces`
   (11 classes, used in Phase 5); the MTCNN-processed copy is written to
   `data/Celebrity Faces MTCNN/` with the same class/folder structure. The data archive and extracted

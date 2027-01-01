@@ -716,6 +716,93 @@ def load_phase5_outputs(out_dir=None) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Bonus loader: partial fine-tuning (torch-free)
+# ---------------------------------------------------------------------------
+def load_finetune_outputs(out_dir=None) -> dict:
+    """Load the saved partial fine-tuning (bonus) sweep results without retraining."""
+    base = Path(config.PHASE5_OUTPUT_DIR if out_dir is None else out_dir)
+    out = (base if base.name == config.PHASE5_FT_DIR
+           else base / config.PHASE5_FT_DIR)
+    out = _require_dir(out, out, "Bonus fine-tuning")
+    info = _read_json(out / "run_info.json")
+    comparison = _read_csv(out / "comparison.csv")
+
+    figures = {"comparison": _load_image(out / "comparison.png")}
+
+    per_variant = {}
+    for name in [v["name"] for v in (info.get("variants", []) or [])]:
+        v_dir = out / name
+        orig_dir, proc_dir = v_dir / "original", v_dir / "processed"
+        v_figures = {}
+        for key, path in (
+            ("training_curves", v_dir / "training_curves.png"),
+            ("original_confusion_matrix", orig_dir / "confusion_matrix.png"),
+            ("original_roc_curves", orig_dir / "roc_curves.png"),
+            ("original_sample_predictions", orig_dir / "sample_predictions.png"),
+            ("processed_confusion_matrix", proc_dir / "confusion_matrix.png"),
+            ("processed_roc_curves", proc_dir / "roc_curves.png"),
+            ("processed_sample_predictions", proc_dir / "sample_predictions.png"),
+        ):
+            if path.exists():
+                v_figures[key] = _load_image(path)
+        per_variant[name] = {
+            "run_info": (_read_json(v_dir / "run_info.json")
+                         if (v_dir / "run_info.json").exists() else {}),
+            "history": (_read_csv(v_dir / "training_history.csv")
+                        if (v_dir / "training_history.csv").exists()
+                        else pd.DataFrame()),
+            "metrics_original": (_read_csv(orig_dir / "metrics.csv")
+                                 if (orig_dir / "metrics.csv").exists()
+                                 else pd.DataFrame()),
+            "metrics_processed": (_read_csv(proc_dir / "metrics.csv")
+                                  if (proc_dir / "metrics.csv").exists()
+                                  else pd.DataFrame()),
+            "per_class_original": (_read_csv(orig_dir / "per_class_metrics.csv")
+                                   if (orig_dir / "per_class_metrics.csv").exists()
+                                   else pd.DataFrame()),
+            "per_class_processed": (_read_csv(proc_dir / "per_class_metrics.csv")
+                                    if (proc_dir / "per_class_metrics.csv").exists()
+                                    else pd.DataFrame()),
+            "top_confusions_original": (_read_csv(orig_dir / "top_confusions.csv")
+                                        if (orig_dir / "top_confusions.csv").exists()
+                                        else pd.DataFrame()),
+            "top_confusions_processed": (_read_csv(proc_dir / "top_confusions.csv")
+                                         if (proc_dir / "top_confusions.csv").exists()
+                                         else pd.DataFrame()),
+            "figures": v_figures,
+            "summary_text": ((v_dir / "summary.txt").read_text(encoding="utf-8")
+                             if (v_dir / "summary.txt").exists() else ""),
+            "output_dir": str(v_dir),
+        }
+        figures.update({f"{name}_{k}": v for k, v in v_figures.items()})
+    if not figures:
+        raise FileNotFoundError(f"Missing bonus fine-tuning figures in {out}")
+
+    lines = [
+        "Bonus - partial fine-tuning summary (loaded from saved snapshot)",
+        "Frozen reference       : Phase 5 head-only transfer "
+        f"(original {(info.get('frozen_reference', {}).get('original_test_accuracy', float('nan')) or float('nan')) * 100:.2f}% | "
+        f"MTCNN {(info.get('frozen_reference', {}).get('processed_test_accuracy', float('nan')) or float('nan')) * 100:.2f}%)",
+        f"Fine-tuning recipe     : adam, lr backbone {info.get('lr_backbone')} / "
+        f"head {info.get('lr_head')}, batch {info.get('batch_size')}, weight decay "
+        f"{info.get('weight_decay')}, dropout {info.get('dropout')}, augment "
+        f"{info.get('augment')}, max {info.get('epochs')} epochs",
+        f"Variants               : {', '.join(per_variant) if per_variant else 'n/a'}",
+        f"Outputs                : {out}",
+    ]
+
+    return {
+        "variants": per_variant,
+        "comparison": comparison,
+        "figures": figures,
+        "run_info": info,
+        "summary_text": "\n".join(lines),
+        "output_dir": str(out),
+        "loaded_from_snapshot": True,
+    }
+
+
 def _e2_row_from_snapshot(candidate: Path):
     """Try to recover the E2_no_dropout summary row from another snapshot."""
     # 1) experiment_info.json inside the experiment folder (richest source)
